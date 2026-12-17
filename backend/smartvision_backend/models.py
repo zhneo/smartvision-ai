@@ -85,6 +85,10 @@ class Camera(Base):
     #: Адрес локального просмотра на компьютере Agent (с токеном).
     #: Выдаётся только пользователям этого магазина.
     live_url: Mapped[str | None] = mapped_column(String(500))
+    #: Роль камеры по данным Agent: floor / entrance / checkout (этап 5)
+    role: Mapped[str | None] = mapped_column(String(16))
+    #: Включено ли экспериментальное определение действий с товаром
+    actions_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     store: Mapped[Store] = relationship(back_populates="cameras")
 

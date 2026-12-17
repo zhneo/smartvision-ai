@@ -7,7 +7,9 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from smartvision_contracts import CameraRole, InsideSide
 from smartvision_core.config import DetectorConfig, PipelineConfig, TrackerConfig
+from smartvision_core.events import RoleConfig
 from smartvision_core.video import SourceSpec, SourceType
 
 
@@ -50,6 +52,29 @@ class AgentSettings(BaseSettings):
     #: Через сколько секунд отсутствия в кадре фиксировать «покупатель пропал из кадра».
     #: Должно быть больше lost_track_seconds, иначе вернувшийся человек получит событие дважды.
     left_view_seconds: float = Field(3.0, gt=0, le=600)
+
+    # Роль камеры (этап 5)
+    #: floor — торговый зал, entrance — у входа, checkout — над кассой
+    camera_role: CameraRole = CameraRole.FLOOR
+    #: Камера у входа: с какой стороны кадра находится магазин (top/bottom/left/right)
+    entrance_inside: InsideSide = InsideSide.TOP
+    #: Камера у входа: на какую долю кадра человек должен пройти, чтобы засчитать вход/выход
+    entrance_min_travel: float = Field(0.25, gt=0, lt=1)
+    #: Камера над кассой: сколько секунд покупатель стоит у кассы, чтобы засчитать подход
+    checkout_seconds: float = Field(5.0, gt=0, le=120)
+
+    # Действия с товаром (этап 5, экспериментально)
+    #: Включить определение «взял / положил в корзину / вернул» (только камера зала)
+    actions_enabled: bool = False
+    #: Модель позы: находит людей и точки тела (кисти рук) вместо обычного детектора
+    pose_model: str = "yolo26n-pose.pt"
+    #: Детектор корзин и тележек
+    container_model: str = "yoloe-11s-seg-pf.pt"
+    #: Запускать детектор корзин на каждом N-м анализируемом кадре (он медленнее)
+    container_every: int = Field(4, ge=1, le=60)
+    #: Сообщать «вернул товар». По умолчанию такие случаи — «не определено»:
+    #: на тестовых записях это правило было ненадёжным
+    actions_report_returns: bool = False
 
     # Связь с Backend
     #: Пусто — события только пишутся в лог, на сервер не отправляются
@@ -101,6 +126,14 @@ class AgentSettings(BaseSettings):
             )
         return self
 
+    def role_config(self) -> RoleConfig:
+        return RoleConfig(
+            role=self.camera_role,
+            inside=self.entrance_inside,
+            min_travel=self.entrance_min_travel,
+            checkout_seconds=self.checkout_seconds,
+        )
+
     def source_spec(self) -> SourceSpec:
         return SourceSpec(
             type=self.source_type,
@@ -131,10 +164,15 @@ class AgentSettings(BaseSettings):
     def origins(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.dashboard_origins.split(",") if o.strip()]
 
+    @property
+    def actions_active(self) -> bool:
+        """Действия с товаром определяются только камерой торгового зала."""
+        return self.actions_enabled and self.camera_role is CameraRole.FLOOR
+
     def pipeline_config(self) -> PipelineConfig:
         return PipelineConfig(
             detector=DetectorConfig(
-                model=self.model,
+                model=self.pose_model if self.actions_active else self.model,
                 device=self.device,
                 imgsz=self.imgsz,
                 confidence=self.detector_confidence,
@@ -145,4 +183,6 @@ class AgentSettings(BaseSettings):
             ),
             target_fps=self.target_fps,
             max_frame_width=self.max_frame_width,
+            container_model=self.container_model if self.actions_active else None,
+            container_every=self.container_every,
         )

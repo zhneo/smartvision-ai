@@ -3,8 +3,27 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { CustomerTag } from "../components/CustomerTag";
 import { SnapshotThumb } from "../components/Snapshot";
-import { Button, Empty, ErrorNote, Input, Loading, Modal, PageHeader, Panel, Select } from "../components/ui";
-import { api, query, type Camera, type EventItem, type EventPage, type EventType } from "../lib/api";
+import {
+  Button,
+  Empty,
+  ErrorNote,
+  Experimental,
+  Input,
+  Loading,
+  Modal,
+  PageHeader,
+  Panel,
+  Select,
+} from "../components/ui";
+import {
+  api,
+  isExperimental,
+  query,
+  type Camera,
+  type EventItem,
+  type EventPage,
+  type EventType,
+} from "../lib/api";
 import { duration, number, time } from "../lib/format";
 import { useSession } from "../lib/session";
 
@@ -35,6 +54,12 @@ function EventDetails({ event }: { event: EventItem }) {
         <div>
           <dt className="text-muted">Событие</dt>
           <dd className="mt-0.5 text-[15px]">{event.type_emoji} {event.type_title}</dd>
+          {isExperimental(event) && (
+            <dd className="mt-1.5 text-xs text-muted">
+              <Experimental /> Определено экспериментально по движению рук — возможна ошибка.
+              Конкретный товар не определяется.
+            </dd>
+          )}
         </div>
         <div>
           <dt className="text-muted">Камера</dt>
@@ -122,7 +147,10 @@ export function EventsPage() {
         <Select value={type} onChange={(e) => setFilter("type", e.target.value)} aria-label="Тип события">
           <option value="">Все типы</option>
           {types.data?.filter((t) => t.implemented).map((t) => (
-            <option key={t.type} value={t.type}>{t.title}</option>
+            <option key={t.type} value={t.type}>
+              {t.title}
+              {t.experimental ? " (эксперимент)" : ""}
+            </option>
           ))}
         </Select>
         {(cameras.data?.length ?? 0) > 1 && (
@@ -183,7 +211,10 @@ export function EventsPage() {
                     </div>
                   </div>
                   <div className="space-y-0.5 px-3.5 py-3">
-                    <div className="truncate text-[15px]">{e.type_emoji} {e.type_title}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-[15px]">{e.type_emoji} {e.type_title}</span>
+                      {isExperimental(e) && <Experimental />}
+                    </div>
                     <div className="flex justify-between gap-2 text-sm text-muted">
                       <span className="truncate">{e.camera_name}</span>
                       <time dateTime={e.occurred_at}>{time(e.occurred_at)}</time>

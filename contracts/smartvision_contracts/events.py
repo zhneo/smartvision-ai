@@ -15,7 +15,7 @@ class EventType(StrEnum):
     CUSTOMER_DETECTED = "customer_detected"
     CUSTOMER_LEFT_VIEW = "customer_left_view"
 
-    # --- Планируется (этап 5): требует распознавания действий и калибровки камер
+    # --- Этап 5: определяются по роли камеры (вход, касса) и анализу действий
     ENTERED_STORE = "entered_store"
     TOOK_ITEM = "took_item"
     RETURNED_ITEM = "returned_item"
@@ -31,19 +31,21 @@ class EventTypeInfo:
     emoji: str
     #: Умеет ли система уже определять это событие
     implemented: bool
+    #: Экспериментальное: точность не проверена на записях конкретного магазина
+    experimental: bool = False
 
 
 EVENT_TYPE_INFO: dict[EventType, EventTypeInfo] = {
     EventType.CUSTOMER_DETECTED: EventTypeInfo("Покупатель появился в кадре", "🟢", True),
     EventType.CUSTOMER_LEFT_VIEW: EventTypeInfo("Покупатель пропал из кадра", "⚪", True),
-    EventType.ENTERED_STORE: EventTypeInfo("Покупатель вошёл в магазин", "🚶", False),
-    EventType.TOOK_ITEM: EventTypeInfo("Покупатель взял товар с полки", "🛒", False),
-    EventType.RETURNED_ITEM: EventTypeInfo("Покупатель вернул товар на полку", "↩️", False),
-    EventType.PUT_IN_BASKET: EventTypeInfo("Покупатель положил товар в корзину", "🧺", False),
-    EventType.APPROACHED_CHECKOUT: EventTypeInfo("Покупатель подошёл к кассе", "💳", False),
-    EventType.EXITED_STORE: EventTypeInfo("Покупатель вышел из магазина", "🚪", False),
+    EventType.ENTERED_STORE: EventTypeInfo("Покупатель вошёл в магазин", "🚶", True),
+    EventType.TOOK_ITEM: EventTypeInfo("Покупатель взял товар с полки", "🛒", True, True),
+    EventType.RETURNED_ITEM: EventTypeInfo("Покупатель вернул товар на полку", "↩️", True, True),
+    EventType.PUT_IN_BASKET: EventTypeInfo("Покупатель положил товар в корзину", "🧺", True, True),
+    EventType.APPROACHED_CHECKOUT: EventTypeInfo("Покупатель подошёл к кассе", "🛒", True),
+    EventType.EXITED_STORE: EventTypeInfo("Покупатель вышел из магазина", "🚪", True),
     EventType.UNCERTAIN_ACTION: EventTypeInfo(
-        "Действие не удалось определить уверенно", "❔", False
+        "Действие не удалось определить уверенно", "❔", True, True
     ),
 }
 

@@ -181,6 +181,8 @@ def camera_to_out(camera: Camera, settings: BackendSettings) -> CameraOut:
         frame_height=camera.frame_height,
         fps=camera.fps,
         live_url=camera.live_url if connection == "online" else None,
+        role=camera.role,
+        actions_enabled=bool(camera.actions_enabled),
     )
 
 

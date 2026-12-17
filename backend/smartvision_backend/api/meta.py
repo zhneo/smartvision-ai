@@ -20,6 +20,12 @@ async def health() -> dict[str, str]:
 async def event_types() -> list[EventTypeOut]:
     """Все типы событий. implemented=false — система пока не умеет их определять."""
     return [
-        EventTypeOut(type=t.value, title=i.title, emoji=i.emoji, implemented=i.implemented)
+        EventTypeOut(
+            type=t.value,
+            title=i.title,
+            emoji=i.emoji,
+            implemented=i.implemented,
+            experimental=i.experimental,
+        )
         for t, i in EVENT_TYPE_INFO.items()
     ]

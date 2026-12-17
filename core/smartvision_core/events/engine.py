@@ -1,12 +1,17 @@
 """Движок событий: превращает поток кадров с треками в события о покупателях.
 
-Сейчас определяются только события, которые честно следуют из трекинга:
+События, которые честно следуют из трекинга:
 
 - CUSTOMER_DETECTED — у человека появился подтверждённый номер покупателя;
 - CUSTOMER_LEFT_VIEW — подтверждённый покупатель не виден дольше порога.
 
+И события по роли камеры (см. roles.py):
+
+- ENTERED_STORE / EXITED_STORE — камера у входа;
+- APPROACHED_CHECKOUT — камера над кассой.
+
 «Пропал из кадра» ≠ «вышел из магазина»: человек мог зайти за стеллаж или
-в слепую зону. Выход из магазина требует калибровки камеры (этап 5).
+в слепую зону. Выход фиксируется только камерой у входа.
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ from typing import Any
 import numpy as np
 from smartvision_contracts import EventType
 
+from smartvision_core.actions import ActionAnalyzer, ActionEvent
+from smartvision_core.events.roles import RoleAnalyzer, RoleConfig, RoleTrack
 from smartvision_core.pipeline import FrameAnalysis, TrackedPerson
 
 log = logging.getLogger(__name__)
@@ -49,15 +56,24 @@ class _ActiveCustomer:
     last_frame: np.ndarray
     last_bbox: tuple[float, float, float, float]
     last_confidence: float
+    role: RoleTrack = field(default_factory=RoleTrack)
 
 
 class EventEngine:
     """Хранит состояние покупателей одной камеры внутри сессии и выдаёт события."""
 
-    def __init__(self, left_view_after_seconds: float = 3.0) -> None:
+    def __init__(
+        self,
+        left_view_after_seconds: float = 3.0,
+        roles: RoleConfig | None = None,
+        actions: ActionAnalyzer | None = None,
+    ) -> None:
         if left_view_after_seconds <= 0:
             raise ValueError("left_view_after_seconds должен быть > 0")
         self._left_after = timedelta(seconds=left_view_after_seconds)
+        self._roles = RoleAnalyzer(roles or RoleConfig())
+        #: Экспериментальный анализ действий с товаром (None — выключен)
+        self._actions = actions
         self._active: dict[int, _ActiveCustomer] = {}
         self.session_id = uuid.uuid4()
 
@@ -78,6 +94,7 @@ class EventEngine:
             raise ValueError("captured_at должен содержать часовой пояс")
         events: list[CustomerEvent] = []
         seen: set[int] = set()
+        height, width = analysis.frame.shape[:2]
 
         for person in analysis.confirmed:
             number = person.customer_number
@@ -85,24 +102,47 @@ class EventEngine:
             seen.add(number)
             active = self._active.get(number)
             if active is None:
-                self._active[number] = self._activate(person, analysis.frame, captured_at)
+                active = self._activate(person, analysis.frame, captured_at)
+                self._active[number] = active
                 events.append(self._detected_event(person, analysis.frame, captured_at))
             else:
                 active.last_seen = captured_at
                 active.last_frame = analysis.frame
                 active.last_bbox = person.xyxy
                 active.last_confidence = person.confidence
+            for kind in self._roles.observe(active.role, person.xyxy, width, height, captured_at):
+                event_type = (
+                    EventType.ENTERED_STORE if kind == "entered" else EventType.APPROACHED_CHECKOUT
+                )
+                events.append(self._role_event(event_type, active))
+            if self._actions is not None:
+                found = self._actions.observe(
+                    number,
+                    person.xyxy,
+                    person.keypoints,
+                    analysis.containers,
+                    analysis.frame,
+                    captured_at,
+                )
+                events += [self._action_event(a) for a in found]
 
         for number in [n for n in self._active if n not in seen]:
             active = self._active[number]
             if captured_at - active.last_seen > self._left_after:
                 del self._active[number]
                 events.append(self._left_event(active))
+                if self._roles.left(active.role):
+                    events.append(self._role_event(EventType.EXITED_STORE, active, dwell=True))
+                if self._actions is not None:
+                    found = self._actions.forget(number, captured_at)
+                    events += [self._action_event(a) for a in found]
         return events
 
     def reset(self) -> None:
         """Новая сессия (перезапуск видео): номера покупателей начнутся заново."""
         self._active.clear()
+        if self._actions is not None:
+            self._actions.reset()
         self.session_id = uuid.uuid4()
 
     # ------------------------------------------------------------------ helpers
@@ -132,6 +172,39 @@ class EventEngine:
             confidence=round(person.confidence, 3),
             bbox=person.xyxy,
             frame=frame,
+        )
+
+    def _role_event(
+        self, event_type: EventType, active: _ActiveCustomer, dwell: bool = False
+    ) -> CustomerEvent:
+        details: dict[str, Any] = {}
+        if dwell:
+            details["dwell_seconds"] = round(
+                (active.last_seen - active.first_seen).total_seconds(), 1
+            )
+        return CustomerEvent(
+            event_id=uuid.uuid4(),
+            type=event_type,
+            occurred_at=active.last_seen,
+            session_id=self.session_id,
+            customer_number=active.number,
+            confidence=round(active.last_confidence, 3),
+            bbox=active.last_bbox,
+            frame=active.last_frame,
+            details=details,
+        )
+
+    def _action_event(self, action: ActionEvent) -> CustomerEvent:
+        return CustomerEvent(
+            event_id=uuid.uuid4(),
+            type=action.type,
+            occurred_at=action.occurred_at,
+            session_id=self.session_id,
+            customer_number=action.customer_number,
+            confidence=None,
+            bbox=action.bbox,
+            frame=action.frame,
+            details=dict(action.details),
         )
 
     def _left_event(self, active: _ActiveCustomer) -> CustomerEvent:

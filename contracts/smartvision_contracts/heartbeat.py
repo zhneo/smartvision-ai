@@ -6,6 +6,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field, field_validator
 
+from smartvision_contracts.camera import CameraRole
+
 
 class CameraStatus(StrEnum):
     CONNECTING = "connecting"
@@ -32,6 +34,10 @@ class HeartbeatIn(BaseModel):
     live_url: str | None = Field(default=None, max_length=500)
     #: Сколько подтверждённых покупателей сейчас в кадре
     in_view: int = Field(default=0, ge=0, le=10000)
+    #: Роль камеры (этап 5): определяет, какие события она может фиксировать
+    camera_role: CameraRole = CameraRole.FLOOR
+    #: Включено ли экспериментальное определение действий с товаром
+    actions_enabled: bool = False
 
     @field_validator("live_url")
     @classmethod

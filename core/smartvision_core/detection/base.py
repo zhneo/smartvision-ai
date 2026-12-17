@@ -21,12 +21,17 @@ class Detections:
     xyxy: np.ndarray
     #: (N,) float32 — уверенность 0..1
     confidence: np.ndarray
+    #: (N, 17, 3) float32 — точки тела COCO (x, y, уверенность), если детектор их даёт.
+    #: Нужны только для анализа действий с товаром; лица не анализируются.
+    keypoints: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.xyxy.ndim != 2 or self.xyxy.shape[1] != 4:
             raise ValueError(f"xyxy должен иметь форму (N, 4), получено {self.xyxy.shape}")
         if len(self.confidence) != len(self.xyxy):
             raise ValueError("Число рамок и значений уверенности не совпадает")
+        if self.keypoints is not None and len(self.keypoints) != len(self.xyxy):
+            raise ValueError("Число наборов точек тела и рамок не совпадает")
 
     @classmethod
     def empty(cls) -> Detections:

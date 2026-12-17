@@ -17,6 +17,12 @@ from smartvision_backend.models import Event
 NOTIFY_LABELS: dict[str, str] = {
     EventType.CUSTOMER_DETECTED.value: "Новый покупатель",
     EventType.CUSTOMER_LEFT_VIEW.value: "Покупатель пропал из кадра",
+    EventType.ENTERED_STORE.value: "Вошёл в магазин",
+    EventType.EXITED_STORE.value: "Вышел из магазина",
+    EventType.APPROACHED_CHECKOUT.value: "Подошёл к кассе",
+    EventType.TOOK_ITEM.value: "Взял товар (эксперим.)",
+    EventType.PUT_IN_BASKET.value: "Положил в корзину (эксперим.)",
+    EventType.RETURNED_ITEM.value: "Вернул товар (эксперим.)",
 }
 
 
@@ -65,6 +71,8 @@ def format_notification(
     elif title.startswith("Покупатель "):
         # «Покупатель пропал из кадра» → «Покупатель №001 пропал из кадра.»
         lines.append(f"{format_customer(number)} {title.removeprefix('Покупатель ')}.")
+        if event_type is EventType.TOOK_ITEM:
+            lines += ["", "⏳ Ожидаем покупателя на кассе."]
     else:
         lines.append(f"👤 {format_customer(number)}: {title}.")
 
@@ -73,6 +81,8 @@ def format_notification(
         lines += ["", f"Описание (примерно): {clothing}."]
     if isinstance(details.get("dwell_seconds"), int | float):
         lines += ["", f"⏱ Был в кадре: {format_duration(details['dwell_seconds'])}"]
+    if event_type is not None and EVENT_TYPE_INFO[event_type].experimental:
+        lines += ["", "🧪 Экспериментальное определение, возможна ошибка."]
 
     lines += ["", f"📷 {event.camera.name}"]
     if store_name:
@@ -101,6 +111,7 @@ WELCOME = (
 NOT_LINKED = "Этот чат не подключён ни к одному магазину. Отправьте код подключения."
 
 NOT_IMPLEMENTED_NOTE = (
-    "Взятие товара, подход к кассе и выход из магазина система пока не определяет — "
-    "эти уведомления появятся на следующих этапах."
+    "Вход, выход и подход к кассе определяются, только если в Agent настроена камера "
+    "у входа или над кассой. Действия с товаром — экспериментальная функция: она "
+    "включается в Agent и может ошибаться."
 )

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ConnectionBadge, Empty, ErrorNote, Loading, PageHeader, Panel, sourceTypeText, videoStatus } from "../components/ui";
-import { api, query, type Camera } from "../lib/api";
+import { api, cameraRoleText, query, type Camera } from "../lib/api";
 import { ago } from "../lib/format";
 import { useSession } from "../lib/session";
 
@@ -47,6 +47,15 @@ export function CamerasPage() {
                   </div>
                 </div>
                 <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 px-5 py-4 text-sm">
+                  <dt className="text-muted">Роль</dt>
+                  <dd>
+                    {c.role ? cameraRoleText[c.role] : "—"}
+                    {c.role === "entrance" && <span className="block text-muted">события «вошёл» и «вышел»</span>}
+                    {c.role === "checkout" && <span className="block text-muted">событие «подошёл к кассе»</span>}
+                    {c.actions_enabled && (
+                      <span className="block text-muted">действия с товаром (эксперимент)</span>
+                    )}
+                  </dd>
                   <dt className="text-muted">Видео</dt>
                   <dd>{online ? videoStatus(c.status) : "—"}</dd>
                   <dt className="text-muted">Разрешение</dt>
@@ -70,7 +79,8 @@ export function CamerasPage() {
       )}
       <p className="mt-4 max-w-[68ch] text-sm text-muted">
         Источник видео и частота анализа задаются в файле .env на компьютере, где работает Agent
-        (SV_SOURCE_TYPE, SV_RTSP_URL, SV_TARGET_FPS). Пароль от IP-камеры на сервер не передаётся.
+        (SV_SOURCE_TYPE, SV_RTSP_URL, SV_TARGET_FPS), там же — роль камеры (SV_CAMERA_ROLE: зал,
+        вход или касса). Пароль от IP-камеры на сервер не передаётся.
       </p>
     </>
   );

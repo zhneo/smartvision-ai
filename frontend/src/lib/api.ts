@@ -113,6 +113,7 @@ export interface EventType {
   title: string;
   emoji: string;
   implemented: boolean;
+  experimental: boolean;
 }
 
 export interface Camera {
@@ -130,6 +131,8 @@ export interface Camera {
   frame_height: number | null;
   fps: number | null;
   live_url: string | null;
+  role: CameraRole | null;
+  actions_enabled: boolean;
 }
 
 export interface Summary {
@@ -142,6 +145,7 @@ export interface Summary {
   cameras_online: number;
   actions: number | null;
   checkout_approaches: number | null;
+  entered: number | null;
   exits: number | null;
   hourly: { hour: number; visitors: number }[];
   last_7_days: { date: string; visitors: number }[];
@@ -202,4 +206,17 @@ export interface LiveState {
   in_view: { number: number; label: string; seconds: number }[];
   events: number;
   detector: string;
+}
+
+export type CameraRole = "floor" | "entrance" | "checkout";
+
+export const cameraRoleText: Record<CameraRole, string> = {
+  floor: "Торговый зал",
+  entrance: "У входа",
+  checkout: "Над кассой",
+};
+
+/** Событие определено экспериментальным анализом действий — возможна ошибка. */
+export function isExperimental(event: { details: Record<string, unknown> }): boolean {
+  return event.details?.experimental === true;
 }

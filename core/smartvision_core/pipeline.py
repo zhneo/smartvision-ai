@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from smartvision_core.actions.containers import ContainerSource
 from smartvision_core.config import PipelineConfig
 from smartvision_core.detection.base import PersonDetector
 from smartvision_core.tracking.customer_ids import CustomerIdRegistry, format_customer
@@ -22,6 +23,8 @@ class TrackedPerson:
     customer_number: int | None
     xyxy: tuple[float, float, float, float]
     confidence: float
+    #: (17, 3) точки тела COCO, если детектор — модель позы; None — нет данных на этом кадре
+    keypoints: np.ndarray | None = field(default=None, compare=False, repr=False)
 
     @property
     def is_confirmed(self) -> bool:
@@ -37,6 +40,8 @@ class FrameAnalysis:
     #: Кадр, на котором проводился анализ (возможно, уменьшенный)
     frame: np.ndarray
     persons: list[TrackedPerson] = field(default_factory=list)
+    #: Корзины и тележки (если включено определение действий)
+    containers: list = field(default_factory=list)
     detect_ms: float = 0.0
     total_ms: float = 0.0
 
@@ -52,8 +57,11 @@ class VisionPipeline:
         tracker: PersonTracker,
         registry: CustomerIdRegistry,
         max_frame_width: int | None = None,
+        containers: ContainerSource | None = None,
     ) -> None:
         self.detector = detector
+        #: Детектор корзин и тележек (только при включённом анализе действий)
+        self.containers = containers
         self.tracker = tracker
         self.registry = registry
         self.max_frame_width = max_frame_width
@@ -73,6 +81,21 @@ class VisionPipeline:
                 forget_after_seconds=config.tracker.forget_after_seconds,
             ),
             max_frame_width=config.max_frame_width,
+            containers=cls._containers(config, models_dir),
+        )
+
+    @staticmethod
+    def _containers(config: PipelineConfig, models_dir: Path) -> ContainerSource | None:
+        if not config.container_model:
+            return None
+        from smartvision_core.actions.containers import YoloeContainerDetector
+        from smartvision_core.device import resolve_device
+
+        return YoloeContainerDetector(
+            config.container_model,
+            models_dir,
+            device=resolve_device(config.detector.device),
+            every=config.container_every,
         )
 
     def process(self, frame: np.ndarray) -> FrameAnalysis:
@@ -85,12 +108,24 @@ class VisionPipeline:
 
         tracks = self.tracker.update(detections)
         numbers = self.registry.update(t.track_id for t in tracks)
+        keypoints = detections.keypoints
         persons = [
-            TrackedPerson(t.track_id, numbers.get(t.track_id), t.xyxy, t.confidence) for t in tracks
+            TrackedPerson(
+                t.track_id,
+                numbers.get(t.track_id),
+                t.xyxy,
+                t.confidence,
+                keypoints[t.det_index]
+                if keypoints is not None and 0 <= t.det_index < len(keypoints)
+                else None,
+            )
+            for t in tracks
         ]
+        containers = self.containers.update(frame) if self.containers is not None else []
         return FrameAnalysis(
             frame=frame,
             persons=persons,
+            containers=containers,
             detect_ms=detect_ms,
             total_ms=(time.perf_counter() - started) * 1000,
         )
@@ -99,6 +134,8 @@ class VisionPipeline:
         """Новая сессия (например, видео запущено сначала)."""
         self.tracker.reset()
         self.registry.reset()
+        if self.containers is not None and hasattr(self.containers, "reset"):
+            self.containers.reset()
 
     def _limit_size(self, frame: np.ndarray) -> np.ndarray:
         if not self.max_frame_width:

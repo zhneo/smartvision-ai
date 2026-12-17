@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
-from smartvision_contracts import EventType
+from smartvision_contracts import CameraRole, EventType
 from smartvision_contracts.appearance import describe_clothing
 from sqlalchemy import func, select
 
@@ -42,8 +42,10 @@ class SummaryOut(BaseModel):
     cameras_total: int
     cameras_online: int
     #: Метрики этапа 5 — пока не определяются, поэтому None
+    #: None — у магазина нет камеры, которая умеет это определять
     actions: int | None = None
     checkout_approaches: int | None = None
+    entered: int | None = None
     exits: int | None = None
     hourly: list[HourPoint]
     last_7_days: list[DayPoint]
@@ -124,6 +126,17 @@ async def summary(
 
     camera_cond = _scope(principal, store_id, Camera.store_id)
     cameras_total = await session.scalar(select(func.count(Camera.id)).where(*camera_cond))
+    roles = set((await session.scalars(select(Camera.role).where(*camera_cond).distinct())).all())
+    actions_on = bool(
+        await session.scalar(
+            select(func.count(Camera.id)).where(*camera_cond, Camera.actions_enabled.is_(True))
+        )
+    )
+    counts = Counter(t for t, _ in day_events)
+
+    def count_if(available: bool, *types: EventType) -> int | None:
+        return sum(counts.get(t.value, 0) for t in types) if available else None
+
     cameras_online = await session.scalar(
         select(func.count(Camera.id)).where(
             *camera_cond,
@@ -139,6 +152,18 @@ async def summary(
         avg_dwell_seconds=round(sum(dwell) / len(dwell), 1) if dwell else None,
         cameras_total=cameras_total or 0,
         cameras_online=cameras_online or 0,
+        actions=count_if(
+            actions_on or bool(counts.get(EventType.TOOK_ITEM.value)),
+            EventType.TOOK_ITEM,
+            EventType.RETURNED_ITEM,
+            EventType.PUT_IN_BASKET,
+            EventType.UNCERTAIN_ACTION,
+        ),
+        checkout_approaches=count_if(
+            CameraRole.CHECKOUT.value in roles, EventType.APPROACHED_CHECKOUT
+        ),
+        entered=count_if(CameraRole.ENTRANCE.value in roles, EventType.ENTERED_STORE),
+        exits=count_if(CameraRole.ENTRANCE.value in roles, EventType.EXITED_STORE),
         hourly=[HourPoint(hour=h, visitors=hours.get(h, 0)) for h in range(24)],
         last_7_days=[
             DayPoint(date=d, visitors=days.get(d, 0))

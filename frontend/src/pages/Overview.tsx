@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { CustomerTag } from "../components/CustomerTag";
 import { SnapshotThumb } from "../components/Snapshot";
-import { ErrorNote, Loading, NotYet, PageHeader, Panel } from "../components/ui";
-import { api, query, type EventPage, type Summary } from "../lib/api";
+import { ErrorNote, Experimental, Loading, NotYet, PageHeader, Panel } from "../components/ui";
+import { api, isExperimental, query, type EventPage, type Summary } from "../lib/api";
 import { currentHour, duration, number, plural, time, weekday } from "../lib/format";
 import { useSession } from "../lib/session";
 
@@ -39,6 +39,14 @@ export function OverviewPage() {
 
   const s = summary.data;
   const nowHour = currentHour();
+  const missing = s
+    ? [
+        s.entered === null && "Вход и выход: нужна камера у входа.",
+        s.checkout_approaches === null && "Подходы к кассе: нужна камера над кассой.",
+        s.actions === null &&
+          "Действия с товаром: экспериментальная функция, включается в Agent (SV_ACTIONS_ENABLED).",
+      ].filter((x): x is string => Boolean(x))
+    : [];
   return (
     <>
       <PageHeader title={store ? `Сегодня в магазине «${store.name}»` : "Сегодня во всех магазинах"} />
@@ -57,10 +65,33 @@ export function OverviewPage() {
               <Figure value={duration(s.avg_dwell_seconds)} label="в среднем в кадре" />
               <Figure value={`${s.cameras_online} из ${s.cameras_total}`} label="камер в сети" />
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-5 py-3 text-sm text-muted">
-              <NotYet />
-              Действия с товаром, подходы к кассе и выходы система пока не определяет.
-            </div>
+            {(s.entered !== null || s.checkout_approaches !== null || s.actions !== null) && (
+              <div className="grid divide-y divide-line border-t border-line sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                {s.entered !== null && (
+                  <Figure
+                    value={`${number(s.entered)} / ${number(s.exits ?? 0)}`}
+                    label="вошли / вышли"
+                    note="по камере у входа"
+                  />
+                )}
+                {s.checkout_approaches !== null && (
+                  <Figure
+                    value={number(s.checkout_approaches)}
+                    label={plural(s.checkout_approaches, "подход к кассе", "подхода к кассе", "подходов к кассе")}
+                    note="оплата не определяется"
+                  />
+                )}
+                {s.actions !== null && (
+                  <Figure value={number(s.actions)} label="действий с товаром" note="экспериментально" />
+                )}
+              </div>
+            )}
+            {missing.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-5 py-3 text-sm text-muted">
+                <NotYet stage={0} label="не настроено" />
+                {missing.join(" ")}
+              </div>
+            )}
           </Panel>
 
           <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">
@@ -131,7 +162,10 @@ export function OverviewPage() {
                     )}
                     <CustomerTag number={e.customer_number} size="sm" />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[15px]">{e.type_emoji} {e.type_title}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[15px]">{e.type_emoji} {e.type_title}</span>
+                        {isExperimental(e) && <Experimental />}
+                      </div>
                       <div className="truncate text-sm text-muted">
                         {e.camera_name}
                         {e.appearance ? `, ${e.appearance}` : ""}

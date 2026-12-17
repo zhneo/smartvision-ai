@@ -191,11 +191,12 @@ def test_status_settings_stop_and_isolation(client, settings, store_key):
     menu = bot_call(settings, "settings_menu", OWNER)
     labels = [row[0][0] for row in menu.buttons]
     assert labels[0].startswith("✅") and labels[1].startswith("⬜")
-    assert "пока не определяет" in menu.text
+    assert "экспериментальная" in menu.text and "камера" in menu.text
 
     toggled = bot_call(settings, "toggle", OWNER, "nt:customer_left_view")
-    assert all(row[0][0].startswith("✅") for row in toggled.buttons)
-    assert bot_call(settings, "toggle", OWNER, "nt:took_item") is None  # не реализовано
+    assert all(row[0][0].startswith("✅") for row in toggled.buttons[:2])
+    assert "nt:exited_store" in [row[0][1] for row in toggled.buttons]
+    assert bot_call(settings, "toggle", OWNER, "nt:uncertain_action") is None  # нет кнопки
 
     stop = bot_call(settings, "stop", OWNER).text
     assert "Магазин А" in stop

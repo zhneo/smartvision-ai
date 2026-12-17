@@ -27,6 +27,8 @@ class Track:
     #: x1, y1, x2, y2
     xyxy: tuple[float, float, float, float]
     confidence: float
+    #: Индекс детекции этого кадра, из которой обновлён трек (-1 — трек только предсказан)
+    det_index: int = -1
 
 
 class _ByteTrackInput:
@@ -94,7 +96,8 @@ class PersonTracker:
         # Строка вывода: x1, y1, x2, y2, track_id, score, cls, det_index
         for row in output.reshape(-1, output.shape[-1]):
             x1, y1, x2, y2 = (float(v) for v in row[:4])
-            tracks.append(Track(int(row[4]), (x1, y1, x2, y2), float(row[5])))
+            det_index = int(row[7]) if len(row) > 7 else -1
+            tracks.append(Track(int(row[4]), (x1, y1, x2, y2), float(row[5]), det_index))
         return tracks
 
     def reset(self) -> None:

@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import cv2
-from smartvision_contracts import CameraStatus
+from smartvision_contracts import CameraRole, CameraStatus
+from smartvision_core.actions import ActionAnalyzer, ActionConfig
 from smartvision_core.events import EventEngine
 from smartvision_core.pipeline import FrameAnalysis, VisionPipeline
 from smartvision_core.rendering import draw_hud, draw_message, draw_persons
@@ -46,6 +47,22 @@ _CAMERA_STATUS = {
     ReaderStatus.STOPPED: CameraStatus.ERROR,
 }
 STATS_INTERVAL_S = 10.0
+
+
+def _role_description(settings: AgentSettings) -> str:
+    match settings.camera_role:
+        case CameraRole.ENTRANCE:
+            sides = {"top": "сверху", "bottom": "снизу", "left": "слева", "right": "справа"}
+            return (
+                f"у входа (магазин {sides[settings.entrance_inside.value]} в кадре) — "
+                "события «вошёл» и «вышел»"
+            )
+        case CameraRole.CHECKOUT:
+            return (
+                f"над кассой — событие «подошёл к кассе» "
+                f"(стоит у кассы {settings.checkout_seconds:g} с)"
+            )
+    return "торговый зал"
 
 
 @dataclass(slots=True)
@@ -118,8 +135,24 @@ class AgentRunner:
             settings.target_fps,
             settings.imgsz,
         )
+        log.info("Роль камеры: %s", _role_description(settings))
+        if settings.actions_enabled and not settings.actions_active:
+            log.warning("SV_ACTIONS_ENABLED работает только для камеры зала (SV_CAMERA_ROLE=floor)")
+        elif settings.actions_active:
+            log.warning(
+                "Включено ЭКСПЕРИМЕНТАЛЬНОЕ определение действий с товаром: точность не "
+                "проверена на записях этого магазина, возможны ошибки"
+            )
 
-        engine = EventEngine(left_view_after_seconds=settings.left_view_seconds)
+        engine = EventEngine(
+            left_view_after_seconds=settings.left_view_seconds,
+            roles=settings.role_config(),
+            actions=(
+                ActionAnalyzer(ActionConfig(report_returns=settings.actions_report_returns))
+                if settings.actions_active
+                else None
+            ),
+        )
         outbox, uploader = self._start_delivery()
         sink = EventSink(settings.camera_key, settings.camera_name, outbox)
 
@@ -276,6 +309,8 @@ class AgentRunner:
             "fps": round(self._current_fps, 1) if self._current_fps else None,
             "live_url": self.live.url if self.live else None,
             "in_view": len(state.get("in_view", [])),
+            "camera_role": settings.camera_role.value,
+            "actions_enabled": settings.actions_active,
         }
 
     def _update_state(self, reader, pipeline, engine, confirmed, view=None) -> None:

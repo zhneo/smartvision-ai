@@ -43,3 +43,7 @@ class PipelineConfig(BaseModel):
     target_fps: float = Field(8.0, gt=0.0, le=60.0)
     # Кадры шире этого значения уменьшаются перед обработкой (None — не уменьшать)
     max_frame_width: int | None = Field(1280, ge=320)
+    # Детектор корзин и тележек для анализа действий (None — не используется)
+    container_model: str | None = None
+    # Запускать детектор корзин на каждом N-м кадре (он медленнее основного)
+    container_every: int = Field(4, ge=1, le=60)

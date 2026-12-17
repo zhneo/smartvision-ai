@@ -116,10 +116,10 @@ export function ConnectionBadge({ connection }: { connection: keyof typeof conne
 }
 
 /** Метка для того, что система пока не умеет (честно, как требует ТЗ). */
-export function NotYet({ stage = 5 }: { stage?: number }) {
+export function NotYet({ stage = 5, label }: { stage?: number; label?: string }) {
   return (
     <span className="rounded-md bg-tile px-2 py-0.5 text-xs font-medium text-muted">
-      этап {stage}
+      {label ?? `этап ${stage}`}
     </span>
   );
 }
@@ -185,3 +185,15 @@ export const sourceTypeText: Record<string, string> = {
   file: "Видеофайл",
   rtsp: "IP-камера (RTSP)",
 };
+
+/** Метка экспериментального события. */
+export function Experimental() {
+  return (
+    <span
+      className="rounded-md bg-tag/25 px-1.5 py-0.5 text-xs font-medium text-ink"
+      title="Экспериментальное определение действий: возможна ошибка"
+    >
+      эксперимент
+    </span>
+  );
+}

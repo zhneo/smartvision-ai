@@ -114,5 +114,7 @@ async def heartbeat(body: HeartbeatIn, agent: AgentDep, session: SessionDep) -> 
     camera.frame_height = body.frame_height
     camera.fps = body.fps
     camera.live_url = body.live_url
+    camera.role = body.camera_role.value
+    camera.actions_enabled = body.actions_enabled
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

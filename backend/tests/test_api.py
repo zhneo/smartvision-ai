@@ -24,7 +24,7 @@ def test_health_and_event_types(client):
     assert client.get("/api/v1/health").json()["status"] == "ok"
     types = {t["type"]: t for t in client.get("/api/v1/event-types").json()}
     assert types["customer_detected"]["implemented"] is True
-    assert types["took_item"]["implemented"] is False
+    assert types["took_item"]["experimental"] is True  # этап 5, экспериментально
 
 
 def test_agent_auth_required(client, store_key):

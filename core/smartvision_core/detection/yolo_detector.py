@@ -1,6 +1,8 @@
 """Детектор людей на Ultralytics YOLO.
 
 Используется только класс COCO 'person'. Лица не распознаются и не анализируются.
+Модель позы (например, yolo26n-pose.pt) дополнительно даёт 17 точек тела —
+по ним анализ действий находит кисти рук.
 """
 
 from __future__ import annotations
@@ -97,7 +99,17 @@ class YoloPersonDetector(PersonDetector):
         boxes = results[0].boxes if results else None
         if boxes is None or len(boxes) == 0:
             return Detections.empty()
+        keypoints = getattr(results[0], "keypoints", None)
         return Detections(
             xyxy=boxes.xyxy.cpu().numpy().astype(np.float32),
             confidence=boxes.conf.cpu().numpy().astype(np.float32),
+            keypoints=(
+                keypoints.data.cpu().numpy().astype(np.float32)
+                if keypoints is not None and keypoints.data is not None
+                else None
+            ),
         )
+
+    @property
+    def has_keypoints(self) -> bool:
+        return getattr(self._model, "task", "") == "pose"

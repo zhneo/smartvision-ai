@@ -70,6 +70,9 @@ class CameraOut(BaseModel):
     fps: float | None = None
     #: Локальный просмотр на компьютере Agent (только когда камера в сети)
     live_url: str | None = None
+    #: floor / entrance / checkout
+    role: str | None = None
+    actions_enabled: bool = False
 
 
 class AgentMe(BaseModel):
@@ -83,6 +86,7 @@ class EventTypeOut(BaseModel):
     title: str
     emoji: str
     implemented: bool
+    experimental: bool = False
 
 
 class LinkCodeOut(BaseModel):
