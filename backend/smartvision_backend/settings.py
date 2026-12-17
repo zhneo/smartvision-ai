@@ -23,8 +23,20 @@ class BackendSettings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./data/smartvision.db"
     #: Папка для снимков событий
     media_dir: Path = Path("data/media")
-    #: Временный токен администратора для чтения API (до появления пользователей на этапе 4)
+    #: Токен администратора для скриптов и API (Bearer). Люди входят в Dashboard по паролю.
     admin_token: SecretStr | None = None
+
+    # --- Dashboard (этап 4)
+    #: Ключ подписи сессий. Пусто — случайный при каждом запуске (все выйдут после перезапуска).
+    jwt_secret: SecretStr | None = None
+    #: Сколько часов действует вход
+    session_hours: int = Field(12, ge=1, le=24 * 30)
+    #: true, если Dashboard открывается по HTTPS (на сервере). Локально — false.
+    cookie_secure: bool = False
+    #: Собранный интерфейс (npm run build). Пусто или нет папки — интерфейс не раздаётся.
+    frontend_dir: Path = Path("frontend/dist")
+    #: Камера «в сети», если Agent присылал сигнал не позже N секунд назад
+    camera_online_seconds: int = Field(20, ge=5, le=600)
 
     #: Срок хранения событий и снимков в днях
     retention_days: int = Field(30, ge=1, le=3650)
@@ -52,7 +64,7 @@ class BackendSettings(BaseSettings):
     #: Не больше N уведомлений в минуту в один чат, остальные пропускаются
     telegram_max_per_minute: int = Field(20, ge=1, le=60)
 
-    @field_validator("admin_token", "telegram_bot_token", mode="before")
+    @field_validator("admin_token", "telegram_bot_token", "jwt_secret", mode="before")
     @classmethod
     def _empty_to_none(cls, value):
         return None if isinstance(value, str) and not value.strip() else value

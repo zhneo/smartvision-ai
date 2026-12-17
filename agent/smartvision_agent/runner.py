@@ -4,23 +4,29 @@
     Q / Esc — выход
     R       — запустить видео сначала (номера покупателей начнутся с №001)
     P / Пробел — пауза
+
+Те же команды (перезапуск, пауза) доступны из Dashboard на странице Live.
 """
 
 from __future__ import annotations
 
 import logging
+import queue
 import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import cv2
+from smartvision_contracts import CameraStatus
 from smartvision_core.events import EventEngine
 from smartvision_core.pipeline import FrameAnalysis, VisionPipeline
 from smartvision_core.rendering import draw_hud, draw_message, draw_persons
-from smartvision_core.video import FrameReader, ReaderStatus, create_source
+from smartvision_core.video import FrameReader, ReaderStatus, SourceType, create_source
 
 from smartvision_agent.event_sink import EventSink
+from smartvision_agent.heartbeat import HeartbeatSender
+from smartvision_agent.live import LiveServer
 from smartvision_agent.outbox import Outbox
 from smartvision_agent.settings import AgentSettings
 from smartvision_agent.uploader import EventUploader
@@ -28,6 +34,17 @@ from smartvision_agent.uploader import EventUploader
 log = logging.getLogger(__name__)
 
 WINDOW_TITLE = "SmartVision AI"
+
+_CAMERA_STATUS = {
+    ReaderStatus.IDLE: CameraStatus.CONNECTING,
+    ReaderStatus.CONNECTING: CameraStatus.CONNECTING,
+    ReaderStatus.STREAMING: CameraStatus.STREAMING,
+    ReaderStatus.RECONNECTING: CameraStatus.RECONNECTING,
+    ReaderStatus.PAUSED: CameraStatus.PAUSED,
+    ReaderStatus.FINISHED: CameraStatus.FINISHED,
+    ReaderStatus.ERROR: CameraStatus.ERROR,
+    ReaderStatus.STOPPED: CameraStatus.ERROR,
+}
 STATS_INTERVAL_S = 10.0
 
 
@@ -77,6 +94,14 @@ class AgentRunner:
         self.stats = RunStats()
         self._fps = _FpsMeter()
         self._stop = False
+        self.live: LiveServer | None = None
+        self._heartbeat: HeartbeatSender | None = None
+        #: Текущее состояние камеры: читает поток heartbeat, пишет основной цикл
+        self._camera_state: dict = {}
+        self._frame_size: tuple[int, int] | None = None
+        self._current_fps = 0.0
+        self._finish_logged = False
+        self._last_confirmed: list = []
 
     def stop(self) -> None:
         self._stop = True
@@ -104,6 +129,10 @@ class AgentRunner:
         except Exception:
             self._stop_delivery(outbox, uploader)
             raise
+        self._start_live()
+        self._last_confirmed = []
+        self._update_state(reader, pipeline, engine, [])
+        self._start_heartbeat()
 
         if self.show_window:
             cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
@@ -123,14 +152,20 @@ class AgentRunner:
                 wait_s = max(0.0, next_due - time.monotonic())
                 if not self._handle_input(reader, pipeline, wait_s, last_view):
                     break
+                self._handle_remote_commands(reader)
 
                 # С окном ждём недолго, чтобы клавиши срабатывали сразу
-                packet = reader.wait_for_frame(last_seq, timeout=0.2 if self.show_window else 1.0)
+                fast = self.show_window or self.live is not None
+                packet = reader.wait_for_frame(last_seq, timeout=0.2 if fast else 1.0)
                 if packet is None:
+                    # Пауза или нет кадров: показываем тех, кого видели на последнем кадре
+                    self._update_state(reader, pipeline, engine, self._last_confirmed)
                     status = reader.status
                     if status is ReaderStatus.FINISHED:
-                        log.info("Видео закончилось. R — запустить снова, Q — выход.")
-                        if not self.show_window:
+                        if not self._finish_logged:
+                            log.info("Видео закончилось. R — запустить снова, Q — выход.")
+                            self._finish_logged = True
+                        if not self.show_window and self.live is None:
                             break
                         last_view = self._show_status(
                             "Video finished. R - replay, Q - quit", last_view
@@ -144,23 +179,32 @@ class AgentRunner:
                         )
                     continue
 
+                self._finish_logged = False
                 last_seq = packet.seq
+                self._frame_size = (packet.frame.shape[1], packet.frame.shape[0])
                 next_due = max(next_due + interval, time.monotonic())
 
                 if last_generation is not None and packet.generation != last_generation:
                     log.info("Новый прогон видео — номера покупателей сброшены")
                     pipeline.reset()
                     engine.reset()
+                    self._last_confirmed = []
                 last_generation = packet.generation
 
                 analysis = pipeline.process(packet.frame)
+                self._last_confirmed = analysis.confirmed
                 self._record(analysis, pipeline)
                 sink.handle(engine.update(analysis, datetime.fromtimestamp(packet.timestamp, UTC)))
                 self.stats.events = sink.total
-                if self.show_window:
+                if self.show_window or self.live is not None:
                     queued = outbox.count() if outbox else None
-                    last_view = self._render(analysis, source.name, pipeline, reader, queued)
-                    cv2.imshow(WINDOW_TITLE, last_view)
+                    view = self._render(analysis, source.name, pipeline, reader, queued)
+                    if self.show_window:
+                        last_view = view
+                        cv2.imshow(WINDOW_TITLE, view)
+                    self._update_state(reader, pipeline, engine, analysis.confirmed, view)
+                else:
+                    self._update_state(reader, pipeline, engine, analysis.confirmed)
 
                 if time.monotonic() - last_stats_at >= STATS_INTERVAL_S:
                     last_stats_at = time.monotonic()
@@ -172,6 +216,10 @@ class AgentRunner:
             log.info("Остановка по Ctrl+C")
         finally:
             self.stats.finished_at = time.monotonic()
+            if self._heartbeat:
+                self._heartbeat.stop()
+            if self.live:
+                self.live.stop()
             reader.stop()
             if self.show_window:
                 cv2.destroyAllWindows()
@@ -189,6 +237,92 @@ class AgentRunner:
         return self.stats
 
     # ------------------------------------------------------------------ helpers
+
+    def _start_live(self) -> None:
+        settings = self.settings
+        if not settings.live_enabled:
+            return
+        live = LiveServer(
+            settings.live_host, settings.live_port, settings.live_public_url, settings.origins
+        )
+        if live.start():
+            self.live = live
+
+    def _start_heartbeat(self) -> None:
+        settings = self.settings
+        if not settings.backend_url or settings.agent_key is None:
+            return
+        self._heartbeat = HeartbeatSender(
+            settings.backend_url,
+            settings.agent_key.get_secret_value(),
+            settings.heartbeat_seconds,
+            self.camera_snapshot,
+        )
+        self._heartbeat.start()
+
+    def camera_snapshot(self) -> dict:
+        """Состояние камеры для Backend (вызывается из потока heartbeat)."""
+        state = self._camera_state
+        settings = self.settings
+        size = self._frame_size
+        return {
+            "camera_key": settings.camera_key,
+            "camera_name": settings.camera_name,
+            "status": state.get("status", CameraStatus.CONNECTING.value),
+            "source_type": settings.source_type.value,
+            "source_label": settings.source_label(),
+            "frame_width": size[0] if size else None,
+            "frame_height": size[1] if size else None,
+            "fps": round(self._current_fps, 1) if self._current_fps else None,
+            "live_url": self.live.url if self.live else None,
+            "in_view": len(state.get("in_view", [])),
+        }
+
+    def _update_state(self, reader, pipeline, engine, confirmed, view=None) -> None:
+        dwell = engine.dwell_seconds()
+        status = _CAMERA_STATUS.get(reader.status, CameraStatus.CONNECTING)
+        if reader.is_paused:
+            status = CameraStatus.PAUSED
+        self._camera_state = {
+            "camera_name": self.settings.camera_name,
+            "status": status.value,
+            "source_type": self.settings.source_type.value,
+            "can_restart": self.settings.source_type is SourceType.FILE,
+            "paused": reader.is_paused,
+            "fps": round(self._current_fps, 1),
+            "frame_width": self._frame_size[0] if self._frame_size else None,
+            "frame_height": self._frame_size[1] if self._frame_size else None,
+            "customers_session": pipeline.registry.confirmed_count,
+            "in_view": [
+                {
+                    "number": p.customer_number,
+                    "label": f"Покупатель №{p.customer_number:03d}",
+                    "seconds": round(dwell.get(p.customer_number, 0.0), 1),
+                }
+                for p in sorted(confirmed, key=lambda p: p.customer_number)
+            ],
+            "events": self.stats.events,
+            "detector": f"{pipeline.detector.name} ({pipeline.detector.device})",
+        }
+        if self.live:
+            self.live.publish(view, self._camera_state)
+
+    def _handle_remote_commands(self, reader: FrameReader) -> None:
+        if self.live is None:
+            return
+        while True:
+            try:
+                action = self.live.commands.get_nowait()
+            except queue.Empty:
+                return
+            if action == "restart":
+                if reader.restart():
+                    log.info("Перезапуск видео из Dashboard")
+                else:
+                    log.info("Перезапуск из Dashboard доступен только для видеофайла")
+            elif action in ("pause", "resume") and reader.is_paused != (action == "pause"):
+                paused = reader.toggle_pause()
+                log.info("Пауза из Dashboard" if paused else "Продолжение из Dashboard")
 
     def _start_delivery(self) -> tuple[Outbox | None, EventUploader | None]:
         """Очередь событий и отправка на Backend. Без SV_BACKEND_URL события только в логе."""
@@ -240,6 +374,7 @@ class AgentRunner:
         view = analysis.frame.copy()
         draw_persons(view, analysis.persons)
         fps = self._fps.tick()
+        self._current_fps = fps
         lines = [
             f"SmartVision AI | {source_name}",
             f"Analysis: {fps:4.1f} fps | detect {analysis.detect_ms:4.0f} ms | "

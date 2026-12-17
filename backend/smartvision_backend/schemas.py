@@ -58,6 +58,18 @@ class CameraOut(BaseModel):
     camera_key: str
     name: str
     last_event_at: datetime | None
+    #: online — Agent недавно присылал сигнал; offline — давно; unknown — ни разу
+    connection: str = "unknown"
+    #: Состояние видео по данным Agent: streaming / reconnecting / paused / finished / error
+    status: str | None = None
+    last_heartbeat_at: datetime | None = None
+    source_type: str | None = None
+    source_label: str | None = None
+    frame_width: int | None = None
+    frame_height: int | None = None
+    fps: float | None = None
+    #: Локальный просмотр на компьютере Agent (только когда камера в сети)
+    live_url: str | None = None
 
 
 class AgentMe(BaseModel):
@@ -88,3 +100,19 @@ class TelegramSubscriptionOut(BaseModel):
     chat_title: str
     notify_types: list[str]
     created_at: datetime
+
+
+class StoreAccessOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    #: admin / owner / staff
+    role: str
+
+
+class MeOut(BaseModel):
+    #: None — вход по токену администратора, а не пользователем
+    id: int | None
+    email: str
+    name: str
+    is_admin: bool
+    stores: list[StoreAccessOut]

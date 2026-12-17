@@ -1,7 +1,7 @@
 """Таблицы базы данных.
 
 Каждая бизнес-таблица содержит store_id: данные магазинов изолированы друг
-от друга. Пользователи и роли Dashboard появятся на этапе 4.
+от друга. Пользователь видит только магазины, к которым у него есть доступ.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     Float,
     ForeignKey,
     Index,
@@ -68,6 +69,22 @@ class Camera(Base):
     name: Mapped[str] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_event_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    # --- Состояние по сигналам Agent (раз в несколько секунд)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    #: streaming / connecting / reconnecting / paused / finished / error
+    status: Mapped[str | None] = mapped_column(String(20))
+    #: webcam / file / rtsp
+    source_type: Mapped[str | None] = mapped_column(String(10))
+    #: Источник без пароля: «Веб-камера 0», «demo.mp4», rtsp://***@10.0.0.5/...
+    source_label: Mapped[str | None] = mapped_column(String(300))
+    frame_width: Mapped[int | None] = mapped_column(Integer)
+    frame_height: Mapped[int | None] = mapped_column(Integer)
+    #: Фактическая скорость анализа, кадр/с
+    fps: Mapped[float | None] = mapped_column(Float)
+    #: Адрес локального просмотра на компьютере Agent (с токеном).
+    #: Выдаётся только пользователям этого магазина.
+    live_url: Mapped[str | None] = mapped_column(String(500))
 
     store: Mapped[Store] = relationship(back_populates="cameras")
 
@@ -184,3 +201,44 @@ class Notification(Base):
 
     event: Mapped[Event] = relationship(lazy="joined")
     subscription: Mapped[TelegramSubscription] = relationship(lazy="joined")
+
+
+class User(Base):
+    """Пользователь Dashboard: владелец или сотрудник магазина, администратор системы."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: Хранится в нижнем регистре
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    password_hash: Mapped[str] = mapped_column(String(200))
+    #: Администратор видит все магазины
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: Растёт при смене пароля — старые сессии перестают действовать
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    stores: Mapped[list[StoreUser]] = relationship(
+        back_populates="user", lazy="selectin", cascade="all, delete-orphan"
+    )
+
+
+class StoreUser(Base):
+    """Доступ пользователя к магазину. owner — управление, staff — только просмотр."""
+
+    __tablename__ = "store_users"
+    __table_args__ = (UniqueConstraint("store_id", "user_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(20), default="staff")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="stores")
+    store: Mapped[Store] = relationship(lazy="joined")

@@ -58,6 +58,23 @@ class AgentSettings(BaseSettings):
     outbox_path: Path = Path("data/agent_outbox.db")
     outbox_max_items: int = Field(5000, ge=100)
 
+    #: Как часто сообщать Backend состояние камеры (для страниц Cameras и Live)
+    heartbeat_seconds: float = Field(5.0, ge=1, le=300)
+
+    # Локальный просмотр (Live Monitoring). Видео не уходит на Backend: Dashboard
+    # показывает его напрямую с этого компьютера.
+    live_enabled: bool = True
+    #: 127.0.0.1 — только этот компьютер. 0.0.0.0 — вся локальная сеть.
+    live_host: str = "127.0.0.1"
+    live_port: int = Field(8765, ge=1, le=65535)
+    #: Адрес, по которому браузер достаёт до Agent, если Dashboard открыт с другого
+    #: устройства, например http://192.168.1.20:8765. Пусто — http://127.0.0.1:<порт>.
+    live_public_url: str | None = None
+    #: Адреса Dashboard, которым разрешено управлять просмотром (через запятую)
+    dashboard_origins: str = (
+        "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173"
+    )
+
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @field_validator(
@@ -67,6 +84,7 @@ class AgentSettings(BaseSettings):
         "capture_height",
         "backend_url",
         "agent_key",
+        "live_public_url",
         mode="before",
     )
     @classmethod
@@ -93,6 +111,25 @@ class AgentSettings(BaseSettings):
             capture_width=self.capture_width,
             capture_height=self.capture_height,
         )
+
+    def source_label(self) -> str:
+        """Источник для Dashboard — без пароля и без полного пути к файлу."""
+        from smartvision_core.video.security import mask_url
+
+        match self.source_type:
+            case SourceType.WEBCAM:
+                return f"Веб-камера {self.webcam_index}"
+            case SourceType.FILE:
+                return self.video_file.name if self.video_file else "видеофайл"
+            case SourceType.RTSP:
+                url = self.rtsp_url.get_secret_value() if self.rtsp_url else ""
+                # Параметры после «?» у некоторых камер содержат пароль — убираем целиком
+                return mask_url(url.split("?", 1)[0])[:300]
+        return str(self.source_type)
+
+    @property
+    def origins(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.dashboard_origins.split(",") if o.strip()]
 
     def pipeline_config(self) -> PipelineConfig:
         return PipelineConfig(

@@ -11,5 +11,14 @@ from smartvision_contracts.events import (
     EventType,
     EventTypeInfo,
 )
+from smartvision_contracts.heartbeat import CameraStatus, HeartbeatIn
 
-__all__ = ["EVENT_TYPE_INFO", "BoundingBox", "EventIn", "EventType", "EventTypeInfo"]
+__all__ = [
+    "EVENT_TYPE_INFO",
+    "BoundingBox",
+    "CameraStatus",
+    "EventIn",
+    "EventType",
+    "EventTypeInfo",
+    "HeartbeatIn",
+]

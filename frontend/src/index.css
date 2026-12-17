@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+/* Цвета: плитка торгового зала, хвойная зелень продуктового магазина и
+   янтарный «ценник» — тот же цвет, которым Agent обводит покупателя на снимках. */
+@theme {
+  --font-sans: "Onest Variable", system-ui, sans-serif;
+
+  --color-tile: #eef2ef;
+  --color-surface: #ffffff;
+  --color-line: #d5ddd8;
+  --color-ink: #1c2b2a;
+  --color-muted: #5b6b67;
+  --color-pine: #1f6f5c;
+  --color-pine-dark: #17584a;
+  --color-pine-soft: #e1ede8;
+  --color-tag: #ffc800;
+  --color-tag-ink: #3a2c00;
+  --color-alert: #c2412d;
+  --color-alert-soft: #f8e5e1;
+
+  --radius-panel: 14px;
+}
+
+@layer base {
+  html {
+    background: var(--color-tile);
+    color: var(--color-ink);
+    font-feature-settings: "tnum" 1; /* табличные цифры: время и счётчики не прыгают */
+  }
+  body {
+    @apply font-sans antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-pine);
+    outline-offset: 2px;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Ценник с номером покупателя: прямоугольник с вырезом слева, как у бирки */
+.customer-tag {
+  --notch: 7px;
+  clip-path: polygon(var(--notch) 0, 100% 0, 100% 100%, var(--notch) 100%, 0 50%);
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.live-pulse {
+  animation: live-pulse 1.6s ease-in-out infinite;
+}

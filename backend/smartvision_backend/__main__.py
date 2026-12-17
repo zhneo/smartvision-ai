@@ -6,6 +6,9 @@ python -m smartvision_backend create-store "Магазин на Абая"
 python -m smartvision_backend stores
 python -m smartvision_backend new-agent-key <store_id> [--name "ПК у кассы"]
 python -m smartvision_backend revoke-key <префикс ключа>
+python -m smartvision_backend users                # пользователи Dashboard
+python -m smartvision_backend create-user anna@shop.kz --name "Анна" --store <store_id> --role owner
+python -m smartvision_backend set-password admin   # новый пароль (покажет один раз)
 python -m smartvision_backend telegram-check       # проверить токен бота и подключённые чаты
 python -m smartvision_backend telegram-code [store_id]  # код подключения чата к магазину
 python -m smartvision_backend purge                # удалить данные старше срока хранения
@@ -24,9 +27,10 @@ from pathlib import Path
 from sqlalchemy import select
 
 from smartvision_backend import migrate
+from smartvision_backend.auth import generate_jwt_secret, generate_password, hash_password
 from smartvision_backend.db import create_engine, create_session_factory, utcnow
 from smartvision_backend.envfile import read_env_value, set_env_value
-from smartvision_backend.models import AgentCredential, Store
+from smartvision_backend.models import AgentCredential, Store, StoreUser, User
 from smartvision_backend.security import (
     generate_admin_token,
     generate_agent_key,
@@ -168,6 +172,9 @@ def cmd_bootstrap_local() -> int:
     if not read_env_value(ENV_PATH, "SVB_ADMIN_TOKEN"):
         set_env_value(ENV_PATH, "SVB_ADMIN_TOKEN", generate_admin_token())
         print("Создан токен администратора (SVB_ADMIN_TOKEN в .env)")
+    if not read_env_value(ENV_PATH, "SVB_JWT_SECRET"):
+        set_env_value(ENV_PATH, "SVB_JWT_SECRET", generate_jwt_secret())
+        print("Создан ключ подписи сессий Dashboard (SVB_JWT_SECRET в .env)")
     get_settings.cache_clear()
     settings = get_settings()
 
@@ -189,10 +196,104 @@ def cmd_bootstrap_local() -> int:
         set_env_value(ENV_PATH, "SV_AGENT_KEY", key)
         print("Создан ключ Agent (SV_AGENT_KEY в .env)")
 
-    print("\nГотово. Запустите сервер:  python -m smartvision_backend serve")
+    if not asyncio.run(_has_users(settings)):
+        password = asyncio.run(
+            _create_user(settings, "admin", "Администратор", True, None, "owner")
+        )
+        print("Создан пользователь admin (администратор)")
+        _print_password("admin", password)
+
+    print("Готово. Запустите сервер:  python -m smartvision_backend serve")
+    print("Dashboard:                 http://127.0.0.1:8000")
     print("Документация API:          http://127.0.0.1:8000/docs")
-    print("Для кнопки Authorize в /docs используйте значение SVB_ADMIN_TOKEN из .env")
     return 0
+
+
+async def _create_user(
+    settings: BackendSettings,
+    email: str,
+    name: str,
+    is_admin: bool,
+    store_id: uuid.UUID | None,
+    role: str,
+) -> str:
+    """Создаёт пользователя со случайным паролем. Возвращает пароль."""
+    email = email.strip().lower()
+    password = generate_password()
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            if await session.scalar(select(User.id).where(User.email == email)):
+                raise SystemExit(f"Пользователь {email} уже существует")
+            if store_id is not None and await session.get(Store, store_id) is None:
+                raise SystemExit(f"Магазин {store_id} не найден")
+            user = User(
+                email=email, name=name, password_hash=hash_password(password), is_admin=is_admin
+            )
+            session.add(user)
+            await session.flush()
+            if store_id is not None:
+                session.add(StoreUser(store_id=store_id, user_id=user.id, role=role))
+            await session.commit()
+    finally:
+        await engine.dispose()
+    return password
+
+
+async def _set_password(settings: BackendSettings, email: str) -> str:
+    password = generate_password()
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            user = await session.scalar(select(User).where(User.email == email.strip().lower()))
+            if user is None:
+                raise SystemExit(f"Пользователь {email} не найден")
+            user.password_hash = hash_password(password)
+            user.token_version += 1  # завершить все текущие сессии
+            user.is_active = True
+            await session.commit()
+    finally:
+        await engine.dispose()
+    return password
+
+
+async def _list_users(settings: BackendSettings) -> None:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            users = (await session.scalars(select(User).order_by(User.created_at))).all()
+            if not users:
+                print("Пользователей нет. Выполните: python -m smartvision_backend bootstrap-local")
+            for user in users:
+                roles = (
+                    "администратор (все магазины)"
+                    if user.is_admin
+                    else ", ".join(f"{link.store.name}: {link.role}" for link in user.stores)
+                    or "нет доступа к магазинам"
+                )
+                state = "" if user.is_active else " [отключён]"
+                print(f"{user.email}  {user.name}  — {roles}{state}")
+    finally:
+        await engine.dispose()
+
+
+async def _has_users(settings: BackendSettings) -> bool:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            return await session.scalar(select(User.id).limit(1)) is not None
+    finally:
+        await engine.dispose()
+
+
+def _print_password(login: str, password: str) -> None:
+    print("\n" + "=" * 60)
+    print("  Вход в Dashboard:  http://127.0.0.1:8000")
+    print(f"  Логин:   {login}")
+    print(f"  Пароль:  {password}")
+    print("  Пароль показывается один раз — сохраните его.")
+    print("  Забыли: python -m smartvision_backend set-password " + login)
+    print("=" * 60 + "\n")
 
 
 async def _bot_username(settings: BackendSettings) -> str | None:
@@ -315,6 +416,21 @@ def main(argv: list[str] | None = None) -> int:
     new_key.add_argument("store_id", type=uuid.UUID)
     new_key.add_argument("--name", default="Agent")
 
+    sub.add_parser("users", help="пользователи Dashboard")
+    new_user = sub.add_parser("create-user", help="создать пользователя Dashboard")
+    new_user.add_argument("email", help="e-mail или логин")
+    new_user.add_argument("--name", default="", help="имя для отображения")
+    new_user.add_argument("--admin", action="store_true", help="доступ ко всем магазинам")
+    new_user.add_argument("--store", type=uuid.UUID, help="магазин (store_id)")
+    new_user.add_argument(
+        "--role",
+        choices=["owner", "staff"],
+        default="staff",
+        help="owner — управление магазином, staff — только просмотр",
+    )
+    set_pw = sub.add_parser("set-password", help="выдать пользователю новый пароль")
+    set_pw.add_argument("email")
+
     sub.add_parser("telegram-check", help="проверить токен бота и подключённые чаты")
     tg_code = sub.add_parser("telegram-code", help="код подключения чата Telegram к магазину")
     tg_code.add_argument(
@@ -372,6 +488,25 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Ключ Agent (показывается один раз):\n{key}")
         case "revoke-key":
             asyncio.run(_revoke(settings, args.prefix))
+        case "users":
+            migrate.upgrade(settings.database_url)
+            asyncio.run(_list_users(settings))
+        case "create-user":
+            if not args.admin and args.store is None:
+                raise SystemExit("Укажите --store <store_id> или --admin")
+            migrate.upgrade(settings.database_url)
+            password = asyncio.run(
+                _create_user(
+                    settings, args.email, args.name or args.email, args.admin, args.store, args.role
+                )
+            )
+            print(f"Пользователь {args.email.strip().lower()} создан")
+            _print_password(args.email.strip().lower(), password)
+        case "set-password":
+            migrate.upgrade(settings.database_url)
+            password = asyncio.run(_set_password(settings, args.email))
+            print("Пароль изменён, все сессии пользователя завершены")
+            _print_password(args.email.strip().lower(), password)
         case "telegram-check":
             migrate.upgrade(settings.database_url)
             return asyncio.run(_telegram_check(settings))

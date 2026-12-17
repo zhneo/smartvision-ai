@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Установка SmartVision AI на Windows: виртуальное окружение, torch, зависимости, .env.
+    Установка SmartVision AI на Windows: виртуальное окружение, torch, зависимости, .env, Dashboard.
 
 .EXAMPLE
     .\scripts\setup.ps1          # CPU (по умолчанию)
@@ -52,6 +52,22 @@ New-Item -ItemType Directory -Force models, samples, data | Out-Null
 Write-Host "==> Подготовка Backend: база данных, токен администратора, демо-магазин, ключ Agent"
 & $Py -m smartvision_backend bootstrap-local
 if ($LASTEXITCODE -ne 0) { throw "Не удалось подготовить Backend" }
+
+$Npm = Get-Command npm -ErrorAction SilentlyContinue
+if ($Npm) {
+    Write-Host "==> Собираю Dashboard (frontend)"
+    Push-Location frontend
+    try {
+        npm install --no-audit --no-fund --loglevel=error
+        if ($LASTEXITCODE -ne 0) { throw "npm install завершился с ошибкой" }
+        npm run build --silent
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось собрать Dashboard" }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Warning "Node.js не найден — Dashboard не собран. Установите Node.js 20+ с nodejs.org и запустите setup.ps1 ещё раз."
+}
 
 Write-Host "==> Проверка окружения"
 & $Py -m smartvision_agent check

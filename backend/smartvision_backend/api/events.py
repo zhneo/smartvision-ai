@@ -1,24 +1,32 @@
-"""История событий, магазины и камеры (только для администратора на этапе 2)."""
+"""История событий, магазины и камеры. Пользователь видит только свои магазины."""
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from smartvision_contracts import EVENT_TYPE_INFO, EventType
 from smartvision_contracts.appearance import describe_clothing
 from sqlalchemy import func, select
 
-from smartvision_backend.api.deps import SessionDep, SettingsDep, StorageDep, require_admin
+from smartvision_backend.api.deps import (
+    PrincipalDep,
+    SessionDep,
+    SettingsDep,
+    StorageDep,
+    ensure_can_view,
+)
+from smartvision_backend.auth import Principal
+from smartvision_backend.db import utcnow
 from smartvision_backend.models import Camera, Customer, Event, Store
 from smartvision_backend.schemas import CameraOut, EventOut, EventPage, StoreOut
 from smartvision_backend.settings import BackendSettings
 from smartvision_backend.storage import SnapshotError
 
-router = APIRouter(prefix="/api/v1", tags=["events"], dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/api/v1", tags=["events"])
 
 
 def event_to_out(event: Event, settings: BackendSettings) -> EventOut:
@@ -60,6 +68,7 @@ def _as_utc(value: datetime | None, settings: BackendSettings) -> datetime | Non
 
 @router.get("/events", response_model=EventPage, summary="История событий")
 async def list_events(
+    principal: PrincipalDep,
     session: SessionDep,
     settings: SettingsDep,
     store_id: uuid.UUID | None = None,
@@ -73,7 +82,10 @@ async def list_events(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> EventPage:
     conditions = []
+    if (allowed := principal.store_filter()) is not None:
+        conditions.append(Event.store_id.in_(allowed))
     if store_id:
+        ensure_can_view(principal, store_id)
         conditions.append(Event.store_id == store_id)
     if camera_id:
         conditions.append(Event.camera_id == camera_id)
@@ -107,9 +119,11 @@ async def list_events(
 
 
 @router.get("/events/{event_id}", response_model=EventOut, summary="Одно событие")
-async def get_event(event_id: uuid.UUID, session: SessionDep, settings: SettingsDep) -> EventOut:
+async def get_event(
+    event_id: uuid.UUID, principal: PrincipalDep, session: SessionDep, settings: SettingsDep
+) -> EventOut:
     event = await session.get(Event, event_id)
-    if event is None:
+    if event is None or not principal.can_view(event.store_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Событие не найдено")
     return event_to_out(event, settings)
 
@@ -120,9 +134,11 @@ async def get_event(event_id: uuid.UUID, session: SessionDep, settings: Settings
     summary="Снимок события (JPEG)",
     responses={200: {"content": {"image/jpeg": {}}}},
 )
-async def get_snapshot(event_id: uuid.UUID, session: SessionDep, storage: StorageDep):
+async def get_snapshot(
+    event_id: uuid.UUID, principal: PrincipalDep, session: SessionDep, storage: StorageDep
+):
     event = await session.get(Event, event_id)
-    if event is None or not event.snapshot_path:
+    if event is None or not event.snapshot_path or not principal.can_view(event.store_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Снимок не найден")
     try:
         path = storage.resolve(event.snapshot_path)
@@ -134,25 +150,63 @@ async def get_snapshot(event_id: uuid.UUID, session: SessionDep, storage: Storag
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
-@router.get("/stores", response_model=list[StoreOut], summary="Магазины")
-async def list_stores(session: SessionDep) -> list[StoreOut]:
-    stores = (await session.scalars(select(Store).order_by(Store.created_at))).all()
+@router.get("/stores", response_model=list[StoreOut], summary="Доступные магазины")
+async def list_stores(principal: PrincipalDep, session: SessionDep) -> list[StoreOut]:
+    query = select(Store).order_by(Store.created_at)
+    if (allowed := principal.store_filter()) is not None:
+        query = query.where(Store.id.in_(allowed))
+    stores = (await session.scalars(query)).all()
     return [StoreOut(id=s.id, name=s.name, created_at=s.created_at) for s in stores]
 
 
-@router.get("/cameras", response_model=list[CameraOut], summary="Камеры")
-async def list_cameras(session: SessionDep, store_id: uuid.UUID | None = None) -> list[CameraOut]:
-    query = select(Camera).order_by(Camera.store_id, Camera.camera_key)
-    if store_id:
-        query = query.where(Camera.store_id == store_id)
-    cameras = (await session.scalars(query)).all()
-    return [
-        CameraOut(
-            id=c.id,
-            store_id=c.store_id,
-            camera_key=c.camera_key,
-            name=c.name,
-            last_event_at=c.last_event_at,
+def camera_to_out(camera: Camera, settings: BackendSettings) -> CameraOut:
+    connection = "unknown"
+    if camera.last_heartbeat_at is not None:
+        fresh = camera.last_heartbeat_at >= utcnow() - timedelta(
+            seconds=settings.camera_online_seconds
         )
-        for c in cameras
-    ]
+        connection = "online" if fresh else "offline"
+    return CameraOut(
+        id=camera.id,
+        store_id=camera.store_id,
+        camera_key=camera.camera_key,
+        name=camera.name,
+        last_event_at=camera.last_event_at,
+        connection=connection,
+        status=camera.status,
+        last_heartbeat_at=camera.last_heartbeat_at,
+        source_type=camera.source_type,
+        source_label=camera.source_label,
+        frame_width=camera.frame_width,
+        frame_height=camera.frame_height,
+        fps=camera.fps,
+        live_url=camera.live_url if connection == "online" else None,
+    )
+
+
+def _store_scope(principal: Principal, store_id: uuid.UUID | None, column):
+    """Условия выборки по магазину с учётом прав пользователя."""
+    conditions = []
+    if (allowed := principal.store_filter()) is not None:
+        conditions.append(column.in_(allowed))
+    if store_id:
+        ensure_can_view(principal, store_id)
+        conditions.append(column == store_id)
+    return conditions
+
+
+@router.get("/cameras", response_model=list[CameraOut], summary="Камеры и их состояние")
+async def list_cameras(
+    principal: PrincipalDep,
+    session: SessionDep,
+    settings: SettingsDep,
+    store_id: uuid.UUID | None = None,
+) -> list[CameraOut]:
+    cameras = (
+        await session.scalars(
+            select(Camera)
+            .where(*_store_scope(principal, store_id, Camera.store_id))
+            .order_by(Camera.store_id, Camera.camera_key)
+        )
+    ).all()
+    return [camera_to_out(c, settings) for c in cameras]

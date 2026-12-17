@@ -65,6 +65,13 @@ class EventEngine:
     def active_customers(self) -> list[int]:
         return sorted(self._active)
 
+    def dwell_seconds(self) -> dict[int, float]:
+        """Сколько секунд каждый активный покупатель уже в кадре (по времени кадров)."""
+        return {
+            number: (active.last_seen - active.first_seen).total_seconds()
+            for number, active in sorted(self._active.items())
+        }
+
     def update(self, analysis: FrameAnalysis, captured_at: datetime) -> list[CustomerEvent]:
         """Обрабатывает результат анализа кадра. captured_at — время кадра (UTC)."""
         if captured_at.tzinfo is None:

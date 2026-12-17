@@ -8,10 +8,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, status
 from pydantic import ValidationError
-from smartvision_contracts import EventIn
+from smartvision_contracts import EventIn, HeartbeatIn
+from sqlalchemy import select
 
 from smartvision_backend.api.deps import AgentDep, SessionDep, SettingsDep, StorageDep
 from smartvision_backend.db import utcnow
+from smartvision_backend.models import Camera
 from smartvision_backend.schemas import AgentMe, IngestResult
 from smartvision_backend.services.events import EventConflictError, ingest_event
 from smartvision_backend.storage import SnapshotError
@@ -81,3 +83,36 @@ async def post_event(
             agent.store_name,
         )
     return IngestResult(event_id=stored.id, created=created)
+
+
+@router.post(
+    "/heartbeat",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Состояние камеры (Agent присылает каждые несколько секунд)",
+)
+async def heartbeat(body: HeartbeatIn, agent: AgentDep, session: SessionDep) -> Response:
+    camera = await session.scalar(
+        select(Camera).where(
+            Camera.store_id == agent.store_id, Camera.camera_key == body.camera_key
+        )
+    )
+    if camera is None:
+        camera = Camera(store_id=agent.store_id, camera_key=body.camera_key, name=body.camera_name)
+        session.add(camera)
+        log.info(
+            "Новая камера %s (%s) в магазине %s",
+            body.camera_name,
+            body.camera_key,
+            agent.store_name,
+        )
+    camera.name = body.camera_name
+    camera.last_heartbeat_at = utcnow()
+    camera.status = body.status.value
+    camera.source_type = body.source_type
+    camera.source_label = body.source_label
+    camera.frame_width = body.frame_width
+    camera.frame_height = body.frame_height
+    camera.fps = body.fps
+    camera.live_url = body.live_url
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

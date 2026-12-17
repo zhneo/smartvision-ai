@@ -22,6 +22,8 @@ def settings(tmp_path: Path) -> BackendSettings:
         media_dir=tmp_path / "media",
         admin_token=ADMIN,
         retention_days=30,
+        jwt_secret="test-jwt-secret-" + "x" * 32,
+        frontend_dir=tmp_path / "no-frontend",
     )
 
 

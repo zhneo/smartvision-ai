@@ -11,12 +11,15 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from smartvision_backend import __version__, migrate
-from smartvision_backend.api import agent, events, meta, telegram
+from smartvision_backend.api import agent, auth, events, insights, meta, telegram
+from smartvision_backend.auth import generate_jwt_secret
 from smartvision_backend.db import create_engine, create_session_factory
 from smartvision_backend.services.retention import retention_loop
 from smartvision_backend.settings import BackendSettings, get_settings
@@ -48,6 +51,14 @@ def create_app(
         app.state.settings = settings
         app.state.sessions = create_session_factory(engine)
         app.state.storage = SnapshotStorage(settings.media_dir)
+        if settings.jwt_secret is not None:
+            app.state.jwt_secret = settings.jwt_secret.get_secret_value()
+        else:
+            app.state.jwt_secret = generate_jwt_secret()
+            log.warning(
+                "SVB_JWT_SECRET не задан: после перезапуска сервера всем придётся войти заново. "
+                "Выполните: python -m smartvision_backend bootstrap-local"
+            )
         if settings.admin_token is None:
             log.warning("SVB_ADMIN_TOKEN не задан: API истории событий недоступно")
 
@@ -99,13 +110,63 @@ def create_app(
             "API системы видеоаналитики SmartVision AI.\n\n"
             "* **agent** — приём событий от Agent (ключ магазина `sva_...`)\n"
             "* **events** — история событий и снимки (токен администратора `svadm_...`)\n"
-            "* **telegram** — коды подключения и подписки чатов (токен администратора)"
+            "* **auth** — вход в Dashboard (cookie сессии)\n"
+            "* **events**, **dashboard** — история, статистика, покупатели, камеры\n"
+            "* **telegram** — коды подключения и подписки чатов"
         ),
         lifespan=lifespan,
         default_response_class=UTF8JSONResponse,
     )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        return response
+
     app.include_router(meta.router)
+    app.include_router(auth.router)
     app.include_router(agent.router)
     app.include_router(events.router)
     app.include_router(telegram.router)
+    app.include_router(insights.router)
+    _mount_frontend(app, settings.frontend_dir)
     return app
+
+
+_NO_FRONTEND = """<!doctype html><meta charset="utf-8"><title>SmartVision AI</title>
+<body style="font-family:system-ui;max-width:640px;margin:60px auto;line-height:1.5">
+<h1>SmartVision AI Backend работает</h1>
+<p>Интерфейс Dashboard ещё не собран. В папке проекта выполните:</p>
+<pre>cd frontend
+npm install
+npm run build</pre>
+<p>или <code>.\\scripts\\setup.ps1</code>. Документация API: <a href="/docs">/docs</a></p>"""
+
+
+def _mount_frontend(app: FastAPI, dist: Path) -> None:
+    """Раздаёт собранный React-интерфейс; любые неизвестные адреса — index.html (SPA)."""
+    root = dist.expanduser().resolve()
+    index = root / "index.html"
+    if not index.is_file():
+
+        @app.get("/", include_in_schema=False)
+        async def no_frontend() -> HTMLResponse:
+            return HTMLResponse(_NO_FRONTEND)
+
+        return
+
+    if (root / "assets").is_dir():
+        # Имена файлов в assets содержат хеш — их можно кэшировать надолго
+        app.mount("/assets", StaticFiles(directory=root / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str) -> FileResponse:
+        if path.startswith("api/"):
+            raise HTTPException(404, "Not Found")
+        candidate = (root / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(root):
+            return FileResponse(candidate)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
