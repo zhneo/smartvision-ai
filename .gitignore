@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Секреты
+.env
+
+# Веса моделей (скачиваются автоматически)
+models/*
+!models/README.md
+*.pt
+*.onnx
+*_openvino_model/
+
+# Данные: снимки, БД, видео — содержат изображения людей
+data/
+samples/*
+!samples/README.md
+runs/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db

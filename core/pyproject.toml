@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smartvision-core"
+version = "0.1.0"
+description = "SmartVision AI Core: источники видео, обнаружение и отслеживание людей"
+requires-python = ">=3.12"
+# torch ставится отдельно (CPU- или CUDA-сборка), см. scripts/setup.ps1
+dependencies = [
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+    "ultralytics>=8.3",
+    "lap>=0.5",
+    "pydantic>=2.6",
+]
+
+[tool.setuptools.packages.find]
+include = ["smartvision_core*"]
+
+[tool.setuptools.package-data]
+smartvision_core = ["py.typed"]

@@ -1,0 +1,10 @@
+# Установка всего проекта для разработки (из корня проекта):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements.txt
+# scripts\setup.ps1 делает это автоматически.
+-e ./core
+-e ./agent
+
+# Инструменты разработки
+pytest>=8
+ruff>=0.6
