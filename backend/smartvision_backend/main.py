@@ -16,13 +16,16 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from smartvision_backend import __version__, migrate
-from smartvision_backend.api import agent, events, meta
+from smartvision_backend.api import agent, events, meta, telegram
 from smartvision_backend.db import create_engine, create_session_factory
 from smartvision_backend.services.retention import retention_loop
 from smartvision_backend.settings import BackendSettings, get_settings
 from smartvision_backend.storage import SnapshotStorage
+from smartvision_backend.telegram.service import TelegramService
 
 log = logging.getLogger(__name__)
+# httpx пишет в лог адреса запросов, а в адресе Telegram API есть токен бота
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class UTF8JSONResponse(JSONResponse):
@@ -48,6 +51,19 @@ def create_app(
         if settings.admin_token is None:
             log.warning("SVB_ADMIN_TOKEN не задан: API истории событий недоступно")
 
+        telegram = None
+        if settings.telegram_bot_token is not None and run_background_jobs:
+            telegram = TelegramService(
+                settings.telegram_bot_token.get_secret_value(),
+                app.state.sessions,
+                app.state.storage,
+                settings,
+            )
+            telegram.start()
+        elif settings.telegram_bot_token is None:
+            log.info("SVB_TELEGRAM_BOT_TOKEN не задан: Telegram-бот выключен")
+        app.state.telegram = telegram
+
         task = None
         if run_background_jobs:
             task = asyncio.create_task(
@@ -68,6 +84,8 @@ def create_app(
         try:
             yield
         finally:
+            if telegram:
+                await telegram.stop()
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -80,7 +98,8 @@ def create_app(
         description=(
             "API системы видеоаналитики SmartVision AI.\n\n"
             "* **agent** — приём событий от Agent (ключ магазина `sva_...`)\n"
-            "* **events** — история событий и снимки (токен администратора `svadm_...`)"
+            "* **events** — история событий и снимки (токен администратора `svadm_...`)\n"
+            "* **telegram** — коды подключения и подписки чатов (токен администратора)"
         ),
         lifespan=lifespan,
         default_response_class=UTF8JSONResponse,
@@ -88,4 +107,5 @@ def create_app(
     app.include_router(meta.router)
     app.include_router(agent.router)
     app.include_router(events.router)
+    app.include_router(telegram.router)
     return app

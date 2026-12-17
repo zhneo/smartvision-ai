@@ -36,10 +36,37 @@ class BackendSettings(BaseSettings):
     #: Применять миграции БД при запуске сервера
     auto_migrate: bool = True
 
-    @field_validator("admin_token", mode="before")
+    # --- Telegram (этап 3)
+    #: Токен бота от @BotFather. Пусто — бот выключен.
+    telegram_bot_token: SecretStr | None = None
+    #: Адрес Bot API. Менять только для собственного сервера Bot API или тестов.
+    telegram_api_url: str = "https://api.telegram.org/bot"
+    #: Срок действия кода подключения
+    telegram_link_code_hours: int = Field(24, ge=1, le=24 * 30)
+    #: Уведомления, включённые в новом чате (через запятую). Изменить в чате: /settings
+    telegram_default_notify: str = "customer_detected"
+    #: Прикладывать снимок к уведомлению
+    telegram_send_photos: bool = True
+    #: Не отправлять устаревшие уведомления (например, после долгого обрыва связи)
+    telegram_max_delay_minutes: int = Field(10, ge=1, le=24 * 60)
+    #: Не больше N уведомлений в минуту в один чат, остальные пропускаются
+    telegram_max_per_minute: int = Field(20, ge=1, le=60)
+
+    @field_validator("admin_token", "telegram_bot_token", mode="before")
     @classmethod
     def _empty_to_none(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("telegram_default_notify")
+    @classmethod
+    def _check_notify(cls, value: str) -> str:
+        from smartvision_contracts import EventType
+
+        allowed = {t.value for t in EventType}
+        unknown = [t.strip() for t in value.split(",") if t.strip() and t.strip() not in allowed]
+        if unknown:
+            raise ValueError(f"Неизвестные типы событий: {', '.join(unknown)}")
+        return value
 
     @field_validator("timezone")
     @classmethod
@@ -53,6 +80,10 @@ class BackendSettings(BaseSettings):
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
+
+    @property
+    def telegram_default_types(self) -> list[str]:
+        return [t.strip() for t in self.telegram_default_notify.split(",") if t.strip()]
 
     @property
     def is_sqlite(self) -> bool:

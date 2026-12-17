@@ -1,7 +1,7 @@
 """Таблицы базы данных.
 
 Каждая бизнес-таблица содержит store_id: данные магазинов изолированы друг
-от друга. Пользователи, роли и подписки Telegram появятся на этапах 3–4.
+от друга. Пользователи и роли Dashboard появятся на этапе 4.
 """
 
 from __future__ import annotations
@@ -10,7 +10,17 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Float, ForeignKey, Index, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from smartvision_backend.db import Base, UTCDateTime, utcnow
@@ -104,3 +114,73 @@ class Event(Base):
 
     camera: Mapped[Camera] = relationship(lazy="joined")
     customer: Mapped[Customer] = relationship(lazy="joined")
+
+
+class TelegramLinkCode(Base):
+    """Одноразовый код подключения чата Telegram к магазину. В БД только хеш."""
+
+    __tablename__ = "telegram_link_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), index=True
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class TelegramSubscription(Base):
+    """Чат Telegram (личный или группа сотрудников), получающий уведомления магазина.
+
+    Хранится только служебная информация о чате сотрудников, не о покупателях.
+    """
+
+    __tablename__ = "telegram_subscriptions"
+    __table_args__ = (UniqueConstraint("store_id", "chat_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), index=True
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    #: private / group / supergroup
+    chat_type: Mapped[str] = mapped_column(String(20))
+    #: Название группы или имя пользователя — чтобы администратор видел, кто подключён
+    chat_title: Mapped[str] = mapped_column(String(200))
+    #: Типы событий, о которых присылать уведомления
+    notify_types: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    store: Mapped[Store] = relationship(lazy="joined")
+
+
+class Notification(Base):
+    """Очередь уведомлений: одно событие → один чат.
+
+    Отправка идёт фоновой задачей, поэтому медленный Telegram не задерживает
+    приём событий от Agent, а сбой сети не теряет уведомления.
+    """
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("event_id", "subscription_id"),
+        Index("ix_notifications_pending", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"))
+    subscription_id: Mapped[int] = mapped_column(
+        ForeignKey("telegram_subscriptions.id", ondelete="CASCADE"), index=True
+    )
+    #: pending / sent / failed / expired / skipped
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str | None] = mapped_column(String(300))
+
+    event: Mapped[Event] = relationship(lazy="joined")
+    subscription: Mapped[TelegramSubscription] = relationship(lazy="joined")

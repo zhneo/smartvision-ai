@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, status
 from pydantic import ValidationError
 from smartvision_contracts import EventIn
 
 from smartvision_backend.api.deps import AgentDep, SessionDep, SettingsDep, StorageDep
+from smartvision_backend.db import utcnow
 from smartvision_backend.schemas import AgentMe, IngestResult
 from smartvision_backend.services.events import EventConflictError, ingest_event
 from smartvision_backend.storage import SnapshotError
@@ -31,6 +33,7 @@ async def agent_me(agent: AgentDep) -> AgentMe:
     responses={200: {"description": "Событие уже было принято ранее (повторная отправка)"}},
 )
 async def post_event(
+    request: Request,
     response: Response,
     agent: AgentDep,
     session: SessionDep,
@@ -53,8 +56,13 @@ async def post_event(
         if len(data) > settings.max_snapshot_bytes:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Снимок слишком большой")
 
+    telegram = getattr(request.app.state, "telegram", None)
+    # События, пришедшие с большим опозданием (Agent был без связи), в Telegram не шлём
+    fresh = payload.occurred_at >= utcnow() - timedelta(minutes=settings.telegram_max_delay_minutes)
     try:
-        stored, created = await ingest_event(session, storage, agent.store_id, payload, data)
+        stored, created = await ingest_event(
+            session, storage, agent.store_id, payload, data, notify=telegram is not None and fresh
+        )
     except SnapshotError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except EventConflictError as exc:
@@ -63,6 +71,8 @@ async def post_event(
     if not created:
         response.status_code = status.HTTP_200_OK
     else:
+        if telegram is not None:
+            telegram.wake()
         log.info(
             "Событие %s: покупатель №%03d, %s (%s)",
             payload.type.value,

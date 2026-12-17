@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 
-from smartvision_contracts import EVENT_TYPE_INFO, BoundingBox, EventIn
+from smartvision_contracts import EVENT_TYPE_INFO, BoundingBox, EventIn, EventType
+from smartvision_contracts.appearance import describe_clothing
+from smartvision_core.appearance import estimate_appearance
 from smartvision_core.events import CustomerEvent, render_snapshot
 from smartvision_core.tracking import format_customer
 
@@ -31,9 +33,16 @@ class EventSink:
     def _handle_one(self, event: CustomerEvent) -> None:
         self.total += 1
         info = EVENT_TYPE_INFO[event.type]
+        details = dict(event.details)
+        if event.type is EventType.CUSTOMER_DETECTED and event.frame is not None and event.bbox:
+            # Цвет одежды — по исходному кадру, до рисования рамки на снимке
+            details.update(estimate_appearance(event.frame, event.bbox).as_details())
+
         extra = ""
-        if "dwell_seconds" in event.details:
-            extra = f", был в кадре {event.details['dwell_seconds']:.0f} с"
+        if "dwell_seconds" in details:
+            extra = f", был в кадре {details['dwell_seconds']:.0f} с"
+        if clothing := describe_clothing(details):
+            extra += f", {clothing}"
         log.info(
             "%s %s — %s%s (%s)",
             info.emoji,
@@ -59,6 +68,6 @@ class EventSink:
             customer_number=event.customer_number,
             confidence=event.confidence,
             bbox=BoundingBox(x1=bbox[0], y1=bbox[1], x2=bbox[2], y2=bbox[3]) if bbox else None,
-            details=event.details,
+            details=details,
         )
         self.outbox.put(str(event.event_id), payload.model_dump_json(), snapshot)

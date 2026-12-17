@@ -29,6 +29,8 @@ class EventOut(BaseModel):
     confidence: float | None
     bbox: dict[str, float] | None
     details: dict[str, Any]
+    #: Цвета одежды по-русски («верх чёрный, низ синий»), приблизительно
+    appearance: str | None = None
     snapshot_url: str | None
 
 
@@ -69,3 +71,20 @@ class EventTypeOut(BaseModel):
     title: str
     emoji: str
     implemented: bool
+
+
+class LinkCodeOut(BaseModel):
+    #: Код показывается один раз; в БД хранится только хеш
+    code: str
+    expires_at: datetime
+    #: Ссылка t.me/<бот>?start=<код>, если бот запущен
+    deep_link: str | None
+
+
+class TelegramSubscriptionOut(BaseModel):
+    id: int
+    store_id: uuid.UUID
+    chat_type: str
+    chat_title: str
+    notify_types: list[str]
+    created_at: datetime

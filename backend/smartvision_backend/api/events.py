@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from smartvision_contracts import EVENT_TYPE_INFO, EventType
+from smartvision_contracts.appearance import describe_clothing
 from sqlalchemy import func, select
 
 from smartvision_backend.api.deps import SessionDep, SettingsDep, StorageDep, require_admin
@@ -45,6 +46,7 @@ def event_to_out(event: Event, settings: BackendSettings) -> EventOut:
         confidence=event.confidence,
         bbox=event.bbox,
         details=event.details or {},
+        appearance=describe_clothing(event.details or {}),
         snapshot_url=f"/api/v1/events/{event.id}/snapshot" if event.snapshot_path else None,
     )
 

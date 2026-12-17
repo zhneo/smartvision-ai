@@ -30,6 +30,8 @@ def _configure_logging(level: str) -> None:
     )
     # Ultralytics очень разговорчив
     logging.getLogger("ultralytics").setLevel(logging.WARNING)
+    # Каждый успешный запрос к Backend в логе не нужен: ошибки пишет сам Agent
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _build_parser() -> argparse.ArgumentParser:

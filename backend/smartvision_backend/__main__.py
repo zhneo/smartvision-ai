@@ -6,6 +6,8 @@ python -m smartvision_backend create-store "Магазин на Абая"
 python -m smartvision_backend stores
 python -m smartvision_backend new-agent-key <store_id> [--name "ПК у кассы"]
 python -m smartvision_backend revoke-key <префикс ключа>
+python -m smartvision_backend telegram-check       # проверить токен бота и подключённые чаты
+python -m smartvision_backend telegram-code [store_id]  # код подключения чата к магазину
 python -m smartvision_backend purge                # удалить данные старше срока хранения
 python -m smartvision_backend migrate
 """
@@ -46,6 +48,8 @@ def _setup_console() -> None:
         datefmt="%H:%M:%S",
     )
     logging.getLogger("alembic").setLevel(logging.WARNING)
+    # httpx пишет в лог адреса запросов, а в адресе Telegram API есть токен бота
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def _create_store(settings: BackendSettings, name: str) -> Store:
@@ -191,6 +195,87 @@ def cmd_bootstrap_local() -> int:
     return 0
 
 
+async def _bot_username(settings: BackendSettings) -> str | None:
+    """@username бота по токену или None (токен не задан, неверный, нет сети)."""
+    if settings.telegram_bot_token is None:
+        return None
+    from telegram import Bot
+    from telegram.error import TelegramError
+
+    try:
+        token = settings.telegram_bot_token.get_secret_value()
+        async with Bot(token, base_url=settings.telegram_api_url) as bot:
+            return bot.username
+    except TelegramError as exc:
+        print(f"Не удалось подключиться к Telegram: {exc}")
+        return None
+
+
+async def _telegram_code(settings: BackendSettings, store_id: uuid.UUID | None) -> int:
+    from smartvision_backend.telegram.linking import create_link_code, format_code
+
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            if store_id is None:
+                stores = (await session.scalars(select(Store).limit(2))).all()
+                if len(stores) != 1:
+                    raise SystemExit(
+                        "Укажите store_id (список: python -m smartvision_backend stores)"
+                    )
+                store_id = stores[0].id
+            store = await session.get(Store, store_id)
+            if store is None:
+                raise SystemExit(f"Магазин {store_id} не найден")
+            code, expires_at = await create_link_code(
+                session, store_id, settings.telegram_link_code_hours
+            )
+            store_name = store.name
+    finally:
+        await engine.dispose()
+
+    expires = expires_at.astimezone(settings.tz).strftime("%d.%m.%Y %H:%M")
+    print(f"Код подключения к магазину «{store_name}»:  {format_code(code)}")
+    print(f"Одноразовый, действует до {expires}.")
+    username = await _bot_username(settings)
+    if username:
+        print(f"Откройте ссылку в Telegram:  https://t.me/{username}?start={code}")
+        print(f"или отправьте код боту @{username}. В группе: /link {format_code(code)}")
+    elif settings.telegram_bot_token is None:
+        print("SVB_TELEGRAM_BOT_TOKEN не задан — сначала создайте бота (см. README).")
+    return 0
+
+
+async def _telegram_check(settings: BackendSettings) -> int:
+    from smartvision_backend.models import TelegramSubscription
+
+    if settings.telegram_bot_token is None:
+        print("SVB_TELEGRAM_BOT_TOKEN не задан в .env. Как получить токен — см. README.")
+        return 1
+    username = await _bot_username(settings)
+    if not username:
+        return 1
+    print(f"Бот работает: @{username}  (https://t.me/{username})")
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            subs = (
+                await session.scalars(
+                    select(TelegramSubscription).order_by(TelegramSubscription.created_at)
+                )
+            ).all()
+            if not subs:
+                print("Подключённых чатов нет. Код: python -m smartvision_backend telegram-code")
+            for sub in subs:
+                print(
+                    f"  [{sub.id}] «{sub.store.name}» → {sub.chat_title} ({sub.chat_type}), "
+                    f"уведомления: {', '.join(sub.notify_types) or 'выключены'}"
+                )
+    finally:
+        await engine.dispose()
+    return 0
+
+
 def cmd_serve(host: str, port: int, reload: bool) -> int:
     import uvicorn
 
@@ -229,6 +314,12 @@ def main(argv: list[str] | None = None) -> int:
     new_key = sub.add_parser("new-agent-key", help="выпустить ключ Agent для магазина")
     new_key.add_argument("store_id", type=uuid.UUID)
     new_key.add_argument("--name", default="Agent")
+
+    sub.add_parser("telegram-check", help="проверить токен бота и подключённые чаты")
+    tg_code = sub.add_parser("telegram-code", help="код подключения чата Telegram к магазину")
+    tg_code.add_argument(
+        "store_id", type=uuid.UUID, nargs="?", help="можно не указывать, если магазин один"
+    )
 
     revoke = sub.add_parser("revoke-key", help="отозвать ключ Agent")
     revoke.add_argument("prefix", help="начало ключа, как в списке stores")
@@ -281,6 +372,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Ключ Agent (показывается один раз):\n{key}")
         case "revoke-key":
             asyncio.run(_revoke(settings, args.prefix))
+        case "telegram-check":
+            migrate.upgrade(settings.database_url)
+            return asyncio.run(_telegram_check(settings))
+        case "telegram-code":
+            migrate.upgrade(settings.database_url)
+            return asyncio.run(_telegram_code(settings, args.store_id))
     return 0
 
 

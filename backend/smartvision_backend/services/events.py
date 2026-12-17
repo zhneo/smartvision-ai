@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from smartvision_backend.models import Camera, Customer, Event
 from smartvision_backend.storage import SnapshotStorage
+from smartvision_backend.telegram.linking import enqueue_notifications
 
 log = logging.getLogger(__name__)
 
@@ -27,11 +28,13 @@ async def ingest_event(
     store_id: uuid.UUID,
     payload: EventIn,
     snapshot: bytes | None,
+    notify: bool = False,
 ) -> tuple[Event, bool]:
     """Сохраняет событие. Возвращает (событие, создано ли новое).
 
     Повторная отправка того же event_id (Agent не получил ответ и отправил снова)
-    возвращает уже сохранённое событие.
+    возвращает уже сохранённое событие. notify — поставить уведомления Telegram
+    в очередь (в той же транзакции, что и событие).
     """
     existing = await session.get(Event, payload.event_id)
     if existing is not None:
@@ -63,6 +66,9 @@ async def ingest_event(
     )
     session.add(event)
     try:
+        if notify:
+            await session.flush()
+            await enqueue_notifications(session, event)
         await session.commit()
     except IntegrityError:
         # Тот же event_id пришёл параллельно двумя запросами
