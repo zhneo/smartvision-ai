@@ -35,6 +35,19 @@ def test_env_file_is_read(tmp_path: Path):
     assert "a:b" not in repr(s)
 
 
+def test_left_view_must_exceed_lost_track():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="SV_LEFT_VIEW_SECONDS"):
+        AgentSettings(lost_track_seconds=3.0, left_view_seconds=2.0)
+
+
+def test_empty_backend_settings_mean_disabled(tmp_path: Path):
+    (tmp_path / ".env").write_text("SV_BACKEND_URL=\nSV_AGENT_KEY=\n", encoding="utf-8")
+    s = AgentSettings()
+    assert s.backend_url is None and s.agent_key is None
+
+
 def test_cli_path_implies_file_source():
     args = _build_parser().parse_args(["run", "--path", "x.mp4", "--fps", "4"])
     s = _settings_with_overrides(args)

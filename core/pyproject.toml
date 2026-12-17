@@ -9,6 +9,7 @@ description = "SmartVision AI Core: источники видео, обнару�
 requires-python = ">=3.12"
 # torch ставится отдельно (CPU- или CUDA-сборка), см. scripts/setup.ps1
 dependencies = [
+    "smartvision-contracts",
     "numpy>=1.26",
     "opencv-python>=4.9",
     "ultralytics>=8.3",

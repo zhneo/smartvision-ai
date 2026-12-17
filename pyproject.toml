@@ -2,7 +2,8 @@
 # Устанавливаемые пакеты: core/ (smartvision-core) и agent/ (smartvision-agent).
 
 [tool.pytest.ini_options]
-testpaths = ["core/tests", "agent/tests"]
+testpaths = ["core/tests", "agent/tests", "backend/tests"]
+pythonpath = ["backend/tests"]
 markers = [
     "slow: тесты, которые загружают модель YOLO (запуск: pytest -m slow)",
 ]
@@ -11,6 +12,8 @@ addopts = "-m 'not slow'"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Файлы миграций генерирует Alembic
+extend-exclude = ["backend/smartvision_backend/migrations/versions"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]

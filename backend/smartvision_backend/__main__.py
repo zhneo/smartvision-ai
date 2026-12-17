@@ -1,0 +1,288 @@
+"""Командная строка Backend.
+
+python -m smartvision_backend bootstrap-local      # всё для локальной работы одной командой
+python -m smartvision_backend serve                # запустить сервер (http://127.0.0.1:8000/docs)
+python -m smartvision_backend create-store "Магазин на Абая"
+python -m smartvision_backend stores
+python -m smartvision_backend new-agent-key <store_id> [--name "ПК у кассы"]
+python -m smartvision_backend revoke-key <префикс ключа>
+python -m smartvision_backend purge                # удалить данные старше срока хранения
+python -m smartvision_backend migrate
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+import uuid
+from pathlib import Path
+
+from sqlalchemy import select
+
+from smartvision_backend import migrate
+from smartvision_backend.db import create_engine, create_session_factory, utcnow
+from smartvision_backend.envfile import read_env_value, set_env_value
+from smartvision_backend.models import AgentCredential, Store
+from smartvision_backend.security import (
+    generate_admin_token,
+    generate_agent_key,
+    hash_key,
+    key_prefix,
+)
+from smartvision_backend.settings import BackendSettings, get_settings
+
+ENV_PATH = Path(".env")
+
+
+def _setup_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    logging.getLogger("alembic").setLevel(logging.WARNING)
+
+
+async def _create_store(settings: BackendSettings, name: str) -> Store:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            store = Store(name=name)
+            session.add(store)
+            await session.commit()
+            return store
+    finally:
+        await engine.dispose()
+
+
+async def _new_key(settings: BackendSettings, store_id: uuid.UUID, name: str) -> str:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            if await session.get(Store, store_id) is None:
+                raise SystemExit(f"Магазин {store_id} не найден")
+            key = generate_agent_key()
+            session.add(
+                AgentCredential(
+                    store_id=store_id, name=name, key_prefix=key_prefix(key), key_hash=hash_key(key)
+                )
+            )
+            await session.commit()
+            return key
+    finally:
+        await engine.dispose()
+
+
+async def _list_stores(settings: BackendSettings) -> None:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            stores = (await session.scalars(select(Store).order_by(Store.created_at))).all()
+            if not stores:
+                print(
+                    'Магазинов нет. Создайте: python -m smartvision_backend create-store "Название"'
+                )
+            for store in stores:
+                print(f"{store.id}  {store.name}")
+                keys = (
+                    await session.scalars(
+                        select(AgentCredential).where(AgentCredential.store_id == store.id)
+                    )
+                ).all()
+                for key in keys:
+                    state = "отозван" if key.revoked_at else "активен"
+                    used = (
+                        key.last_used_at.astimezone(settings.tz).strftime("%d.%m.%Y %H:%M")
+                        if key.last_used_at
+                        else "—"
+                    )
+                    print(
+                        f"    ключ {key.key_prefix}…  {key.name}  [{state}, последний раз: {used}]"
+                    )
+    finally:
+        await engine.dispose()
+
+
+async def _revoke(settings: BackendSettings, prefix: str) -> None:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            keys = (
+                await session.scalars(
+                    select(AgentCredential).where(
+                        AgentCredential.key_prefix.startswith(prefix),
+                        AgentCredential.revoked_at.is_(None),
+                    )
+                )
+            ).all()
+            if len(keys) != 1:
+                raise SystemExit(f"Найдено активных ключей с префиксом '{prefix}': {len(keys)}")
+            keys[0].revoked_at = utcnow()
+            await session.commit()
+            print(f"Ключ {keys[0].key_prefix}… отозван")
+    finally:
+        await engine.dispose()
+
+
+async def _agent_key_valid(settings: BackendSettings, key: str) -> bool:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            found = await session.scalar(
+                select(AgentCredential.id).where(
+                    AgentCredential.key_hash == hash_key(key), AgentCredential.revoked_at.is_(None)
+                )
+            )
+            return found is not None
+    finally:
+        await engine.dispose()
+
+
+async def _first_store(settings: BackendSettings) -> Store | None:
+    engine = create_engine(settings.database_url)
+    try:
+        async with create_session_factory(engine)() as session:
+            return await session.scalar(select(Store).order_by(Store.created_at).limit(1))
+    finally:
+        await engine.dispose()
+
+
+def cmd_bootstrap_local() -> int:
+    """Готовит локальную установку: БД, токен администратора, демо-магазин, ключ Agent в .env."""
+    if not ENV_PATH.is_file():
+        example = Path(".env.example")
+        if not example.is_file():
+            raise SystemExit("Не найден .env. Запустите команду из папки проекта.")
+        ENV_PATH.write_text(example.read_text(encoding="utf-8-sig"), encoding="utf-8")
+        print("Создан .env из .env.example")
+
+    if not read_env_value(ENV_PATH, "SVB_ADMIN_TOKEN"):
+        set_env_value(ENV_PATH, "SVB_ADMIN_TOKEN", generate_admin_token())
+        print("Создан токен администратора (SVB_ADMIN_TOKEN в .env)")
+    get_settings.cache_clear()
+    settings = get_settings()
+
+    migrate.upgrade(settings.database_url)
+    print("База данных готова")
+
+    store = asyncio.run(_first_store(settings))
+    if store is None:
+        store = asyncio.run(_create_store(settings, "Демо-магазин"))
+        print(f"Создан магазин «{store.name}» ({store.id})")
+    else:
+        print(f"Магазин: «{store.name}» ({store.id})")
+
+    current = read_env_value(ENV_PATH, "SV_AGENT_KEY")
+    if current and asyncio.run(_agent_key_valid(settings, current)):
+        print("Ключ Agent в .env действителен")
+    else:
+        key = asyncio.run(_new_key(settings, store.id, "Локальный Agent"))
+        set_env_value(ENV_PATH, "SV_AGENT_KEY", key)
+        print("Создан ключ Agent (SV_AGENT_KEY в .env)")
+
+    print("\nГотово. Запустите сервер:  python -m smartvision_backend serve")
+    print("Документация API:          http://127.0.0.1:8000/docs")
+    print("Для кнопки Authorize в /docs используйте значение SVB_ADMIN_TOKEN из .env")
+    return 0
+
+
+def cmd_serve(host: str, port: int, reload: bool) -> int:
+    import uvicorn
+
+    uvicorn.run(
+        "smartvision_backend.main:create_app",
+        factory=True,
+        host=host,
+        port=port,
+        reload=reload,
+        log_level="info",
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    _setup_console()
+    parser = argparse.ArgumentParser(
+        prog="smartvision_backend", description="SmartVision AI Backend"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    serve = sub.add_parser("serve", help="запустить сервер")
+    # 127.0.0.1 — доступен только с этого компьютера. 0.0.0.0 — из локальной сети.
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--reload", action="store_true", help="перезапуск при изменении кода")
+
+    sub.add_parser("bootstrap-local", help="подготовить всё для локальной работы")
+    sub.add_parser("migrate", help="применить миграции БД")
+    sub.add_parser("purge", help="удалить данные старше срока хранения")
+    sub.add_parser("stores", help="список магазинов и ключей")
+
+    create = sub.add_parser("create-store", help="создать магазин и ключ Agent")
+    create.add_argument("name")
+
+    new_key = sub.add_parser("new-agent-key", help="выпустить ключ Agent для магазина")
+    new_key.add_argument("store_id", type=uuid.UUID)
+    new_key.add_argument("--name", default="Agent")
+
+    revoke = sub.add_parser("revoke-key", help="отозвать ключ Agent")
+    revoke.add_argument("prefix", help="начало ключа, как в списке stores")
+
+    args = parser.parse_args(argv)
+    settings = get_settings()
+
+    match args.command:
+        case "serve":
+            return cmd_serve(args.host, args.port, args.reload)
+        case "bootstrap-local":
+            return cmd_bootstrap_local()
+        case "migrate":
+            migrate.upgrade(settings.database_url)
+            print("Миграции применены")
+        case "purge":
+            from smartvision_backend.services.retention import purge_expired
+            from smartvision_backend.storage import SnapshotStorage
+
+            async def run_purge():
+                engine = create_engine(settings.database_url)
+                try:
+                    return await purge_expired(
+                        create_session_factory(engine),
+                        SnapshotStorage(settings.media_dir),
+                        settings.retention_days,
+                    )
+                finally:
+                    await engine.dispose()
+
+            migrate.upgrade(settings.database_url)
+            result = asyncio.run(run_purge())
+            print(
+                f"Удалено событий: {result.events}, снимков: {result.snapshots}, "
+                f"покупателей: {result.customers}"
+            )
+        case "stores":
+            migrate.upgrade(settings.database_url)
+            asyncio.run(_list_stores(settings))
+        case "create-store":
+            migrate.upgrade(settings.database_url)
+            store = asyncio.run(_create_store(settings, args.name))
+            key = asyncio.run(_new_key(settings, store.id, "Agent"))
+            print(f"Магазин «{store.name}» создан. store_id: {store.id}")
+            print("Ключ Agent (показывается один раз, сохраните в .env Agent как SV_AGENT_KEY):")
+            print(key)
+        case "new-agent-key":
+            migrate.upgrade(settings.database_url)
+            key = asyncio.run(_new_key(settings, args.store_id, args.name))
+            print(f"Ключ Agent (показывается один раз):\n{key}")
+        case "revoke-key":
+            asyncio.run(_revoke(settings, args.prefix))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

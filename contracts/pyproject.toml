@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smartvision-contracts"
+version = "0.1.0"
+description = "SmartVision AI: общий формат событий между Agent и Backend"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.6"]
+
+[tool.setuptools.packages.find]
+include = ["smartvision_contracts*"]

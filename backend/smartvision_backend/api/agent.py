@@ -1,0 +1,73 @@
+"""API для SmartVision Agent (авторизация ключом магазина)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Annotated
+
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
+from pydantic import ValidationError
+from smartvision_contracts import EventIn
+
+from smartvision_backend.api.deps import AgentDep, SessionDep, SettingsDep, StorageDep
+from smartvision_backend.schemas import AgentMe, IngestResult
+from smartvision_backend.services.events import EventConflictError, ingest_event
+from smartvision_backend.storage import SnapshotError
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
+
+
+@router.get("/me", response_model=AgentMe, summary="Проверить ключ Agent")
+async def agent_me(agent: AgentDep) -> AgentMe:
+    return AgentMe(store_id=agent.store_id, store_name=agent.store_name, key_name=agent.key_name)
+
+
+@router.post(
+    "/events",
+    response_model=IngestResult,
+    status_code=status.HTTP_201_CREATED,
+    summary="Принять событие со снимком",
+    responses={200: {"description": "Событие уже было принято ранее (повторная отправка)"}},
+)
+async def post_event(
+    response: Response,
+    agent: AgentDep,
+    session: SessionDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+    event: Annotated[str, Form(description="Событие в формате JSON (EventIn)")],
+    snapshot: Annotated[UploadFile | None, File(description="Снимок JPEG")] = None,
+) -> IngestResult:
+    try:
+        payload = EventIn.model_validate_json(event)
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.errors(include_url=False, include_context=False),
+        ) from exc
+
+    data = None
+    if snapshot is not None:
+        data = await snapshot.read(settings.max_snapshot_bytes + 1)
+        if len(data) > settings.max_snapshot_bytes:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Снимок слишком большой")
+
+    try:
+        stored, created = await ingest_event(session, storage, agent.store_id, payload, data)
+    except SnapshotError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except EventConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "event_id уже используется") from exc
+
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    else:
+        log.info(
+            "Событие %s: покупатель №%03d, %s (%s)",
+            payload.type.value,
+            payload.customer_number,
+            payload.camera_name,
+            agent.store_name,
+        )
+    return IngestResult(event_id=stored.id, created=created)

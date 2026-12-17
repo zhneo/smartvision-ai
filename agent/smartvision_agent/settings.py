@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from smartvision_core.config import DetectorConfig, PipelineConfig, TrackerConfig
 from smartvision_core.video import SourceSpec, SourceType
@@ -22,6 +22,8 @@ class AgentSettings(BaseSettings):
     # Источник
     source_type: SourceType = SourceType.WEBCAM
     camera_name: str = "Камера №1"
+    #: Уникальный ключ камеры в магазине (латиница, цифры, - _ .)
+    camera_key: str = Field("cam-1", pattern=r"^[A-Za-z0-9_.-]{1,64}$")
     webcam_index: int = Field(0, ge=0)
     video_file: Path | None = None
     loop_video: bool = True
@@ -44,13 +46,42 @@ class AgentSettings(BaseSettings):
     lost_track_seconds: float = Field(2.0, gt=0, le=30)
     min_frames_to_confirm: int = Field(3, ge=1, le=100)
 
+    # События
+    #: Через сколько секунд отсутствия в кадре фиксировать «покупатель пропал из кадра».
+    #: Должно быть больше lost_track_seconds, иначе вернувшийся человек получит событие дважды.
+    left_view_seconds: float = Field(3.0, gt=0, le=600)
+
+    # Связь с Backend
+    #: Пусто — события только пишутся в лог, на сервер не отправляются
+    backend_url: str | None = "http://127.0.0.1:8000"
+    agent_key: SecretStr | None = None
+    outbox_path: Path = Path("data/agent_outbox.db")
+    outbox_max_items: int = Field(5000, ge=100)
+
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
-    @field_validator("rtsp_url", "video_file", "capture_width", "capture_height", mode="before")
+    @field_validator(
+        "rtsp_url",
+        "video_file",
+        "capture_width",
+        "capture_height",
+        "backend_url",
+        "agent_key",
+        mode="before",
+    )
     @classmethod
     def _empty_to_none(cls, value):
         # В .env пустая строка «SV_RTSP_URL=» означает «не задано»
         return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _check_left_view(self) -> AgentSettings:
+        if self.left_view_seconds <= self.lost_track_seconds:
+            raise ValueError(
+                f"SV_LEFT_VIEW_SECONDS ({self.left_view_seconds}) должно быть больше "
+                f"SV_LOST_TRACK_SECONDS ({self.lost_track_seconds})"
+            )
+        return self
 
     def source_spec(self) -> SourceSpec:
         return SourceSpec(

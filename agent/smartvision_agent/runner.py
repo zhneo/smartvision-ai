@@ -12,13 +12,18 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import cv2
+from smartvision_core.events import EventEngine
 from smartvision_core.pipeline import FrameAnalysis, VisionPipeline
 from smartvision_core.rendering import draw_hud, draw_message, draw_persons
 from smartvision_core.video import FrameReader, ReaderStatus, create_source
 
+from smartvision_agent.event_sink import EventSink
+from smartvision_agent.outbox import Outbox
 from smartvision_agent.settings import AgentSettings
+from smartvision_agent.uploader import EventUploader
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +37,8 @@ class RunStats:
     detect_ms_total: float = 0.0
     started_at: float = 0.0
     customers_seen: int = 0
+    events: int = 0
+    finished_at: float | None = None
 
     @property
     def avg_detect_ms(self) -> float:
@@ -39,7 +46,8 @@ class RunStats:
 
     @property
     def avg_fps(self) -> float:
-        elapsed = time.monotonic() - self.started_at
+        end = self.finished_at or time.monotonic()
+        elapsed = end - self.started_at
         return self.frames_processed / elapsed if elapsed > 0 else 0.0
 
 
@@ -86,8 +94,16 @@ class AgentRunner:
             settings.imgsz,
         )
 
+        engine = EventEngine(left_view_after_seconds=settings.left_view_seconds)
+        outbox, uploader = self._start_delivery()
+        sink = EventSink(settings.camera_key, settings.camera_name, outbox)
+
         reader = FrameReader(source)
-        reader.start()
+        try:
+            reader.start()
+        except Exception:
+            self._stop_delivery(outbox, uploader)
+            raise
 
         if self.show_window:
             cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
@@ -134,12 +150,16 @@ class AgentRunner:
                 if last_generation is not None and packet.generation != last_generation:
                     log.info("Новый прогон видео — номера покупателей сброшены")
                     pipeline.reset()
+                    engine.reset()
                 last_generation = packet.generation
 
                 analysis = pipeline.process(packet.frame)
                 self._record(analysis, pipeline)
+                sink.handle(engine.update(analysis, datetime.fromtimestamp(packet.timestamp, UTC)))
+                self.stats.events = sink.total
                 if self.show_window:
-                    last_view = self._render(analysis, source.name, pipeline, reader)
+                    queued = outbox.count() if outbox else None
+                    last_view = self._render(analysis, source.name, pipeline, reader, queued)
                     cv2.imshow(WINDOW_TITLE, last_view)
 
                 if time.monotonic() - last_stats_at >= STATS_INTERVAL_S:
@@ -151,21 +171,61 @@ class AgentRunner:
         except KeyboardInterrupt:
             log.info("Остановка по Ctrl+C")
         finally:
+            self.stats.finished_at = time.monotonic()
             reader.stop()
             if self.show_window:
                 cv2.destroyAllWindows()
+            self._stop_delivery(outbox, uploader)
 
         log.info(
             "Итог: обработано %d кадров, средняя скорость %.1f кадр/с, детекция %.0f мс/кадр, "
-            "покупателей за сессию: %d",
+            "покупателей за сессию: %d, событий: %d",
             self.stats.frames_processed,
             self.stats.avg_fps,
             self.stats.avg_detect_ms,
             self.stats.customers_seen,
+            self.stats.events,
         )
         return self.stats
 
     # ------------------------------------------------------------------ helpers
+
+    def _start_delivery(self) -> tuple[Outbox | None, EventUploader | None]:
+        """Очередь событий и отправка на Backend. Без SV_BACKEND_URL события только в логе."""
+        settings = self.settings
+        if not settings.backend_url:
+            log.warning("SV_BACKEND_URL не задан: события пишутся только в лог")
+            return None, None
+        outbox = Outbox(settings.outbox_path, settings.outbox_max_items)
+        pending = outbox.count()
+        if pending:
+            log.info("В очереди %d неотправленных событий с прошлого запуска", pending)
+        if settings.agent_key is None:
+            log.warning(
+                "SV_AGENT_KEY не задан: события копятся в очереди %s, но не отправляются. "
+                "Выполните: python -m smartvision_backend bootstrap-local",
+                settings.outbox_path,
+            )
+            return outbox, None
+        uploader = EventUploader(
+            outbox, settings.backend_url, settings.agent_key.get_secret_value()
+        )
+        store = uploader.check_connection()
+        if store:
+            log.info("Backend %s, магазин «%s»", settings.backend_url, store)
+        uploader.start()
+        return outbox, uploader
+
+    def _stop_delivery(self, outbox: Outbox | None, uploader: EventUploader | None) -> None:
+        if uploader:
+            uploader.stop()
+        if outbox:
+            left = outbox.count()
+            if left:
+                log.info(
+                    "Неотправленных событий в очереди: %d (отправятся при следующем запуске)", left
+                )
+            outbox.close()
 
     def _record(self, analysis: FrameAnalysis, pipeline: VisionPipeline) -> None:
         self.stats.frames_processed += 1
@@ -174,7 +234,9 @@ class AgentRunner:
             self.stats.customers_seen, pipeline.registry.confirmed_count
         )
 
-    def _render(self, analysis: FrameAnalysis, source_name: str, pipeline, reader) -> object:
+    def _render(
+        self, analysis: FrameAnalysis, source_name: str, pipeline, reader, queued: int | None
+    ) -> object:
         view = analysis.frame.copy()
         draw_persons(view, analysis.persons)
         fps = self._fps.tick()
@@ -185,6 +247,8 @@ class AgentRunner:
             f"In frame: {len(analysis.confirmed)} | Customers this session: "
             f"{pipeline.registry.confirmed_count}",
         ]
+        delivery = "backend off" if queued is None else f"queue {queued}"
+        lines.append(f"Events: {self.stats.events} | {delivery}")
         if reader.is_paused:
             lines.append("PAUSED (P - continue)")
         draw_hud(view, lines)

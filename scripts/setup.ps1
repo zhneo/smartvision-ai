@@ -49,5 +49,9 @@ if (-not (Test-Path ".env")) {
 
 New-Item -ItemType Directory -Force models, samples, data | Out-Null
 
+Write-Host "==> Подготовка Backend: база данных, токен администратора, демо-магазин, ключ Agent"
+& $Py -m smartvision_backend bootstrap-local
+if ($LASTEXITCODE -ne 0) { throw "Не удалось подготовить Backend" }
+
 Write-Host "==> Проверка окружения"
 & $Py -m smartvision_agent check
